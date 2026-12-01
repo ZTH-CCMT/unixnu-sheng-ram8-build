@@ -1,59 +1,38 @@
 # AdrenoMetal
 
-Metal frontend through metal2vulkan and Turnip.
+Metal frontend through `UniXNU/metal2vulkan` and Turnip.
 
-The frontend uses metal2vulkan and Turnip with the kernel GPU interface and selected OS ABI. GPU composition has been verified on sheng with A740.
+## Translator and runtime
 
-All clients use single-sample rendering by default. `NATIVE_METAL_SINGLE_SAMPLE=0` preserves a process's requested sample counts; `1` forces single-sample rendering. Texture types, pipeline sample counts and resolve outputs follow the selected policy. Same-user clients share writable shader caches. Resource aliasing, swizzles, range copies, function constants, specialized link names and allocation queries reach the runtime. Queue priorities aggregate current live requests without a process-name policy.
+This repository targets the `UniXNU/metal2vulkan` fork (`development` branch, pinned in `UniXNU/scripts/data/gpu-metal-vulkan-inputs.json` at `87a869f7fc4b73265d4812c40d8cccb6a83c7b17`, based on upstream `steelbrain/metal2vulkan` `0c9db4976504d3eba5898506098e7ec00b7418dc`).
 
-Build and interface details: [documentation](https://unixnu.com/drivers/adreno-metal). Component sources and dependencies: [catalog](https://unixnu.com/reference/components).
+The five UniXNU runtime and translator changes are maintained directly in `UniXNU/metal2vulkan` rather than as carried files under `bridge/patches/`:
 
-## Memory reuse
+- Nonpresenting Vulkan instance creation without surface or swapchain requirements for native scanout.
+- Deferred native display scheduling after the final driver submission so display fence capture includes the current frame.
+- Read-only host-memory buffer imports.
+- Zero-copy in-place linear textures (with `VK_EXT_attachment_feedback_loop_layout`) over imported host memory.
+- Entry-return floor tail guard across translator shader stages.
 
-Unused owned image backing is reused by pooled and dedicated images. Extra spares have no byte limit, expire after ten seconds, and go sooner under memory pressure or when a new block cannot be made. Blocks are freed off the releasing thread on the runtime's free thread, and on the releasing thread once its queue is full. An allocation failure releases kept spares and waits for posted frees before retrying. Imported memory and owner callbacks keep their release ordering. Released images and buffers the runtime parks for reuse, and kept empty pooled blocks beyond one a pool, go when their time is up even in a process that makes and releases nothing more.
+## Bridge architecture
 
-## Purgeable memory
+Indirect buffer and texture declarations, heap declarations, encoder barriers, concurrent compute and queue enqueueing use the runtime public APIs. Commands retain both Objective-C resource owners and consumer placement leases until real GPU completion. Native IOSurface writes are marked across render attachments, resolves, blits and shader-write bindings; ordinary commands keep upstream scheduling behavior.
 
-`setPurgeableState:` follows Metal's contract: a resource whose state is Volatile or Empty may lose its contents, and the call answers Empty for contents that were discarded. The bridge discards by releasing the runtime resource and makes it again from the same description, so a batch in flight keeps what it uses and the frontend handle stays valid.
+AdrenoMetal owns descriptor-index grants, heap and buffer placement leases, bounded completion waits, pooled private storage for memoryless descriptors, and compute-based two-plane YCbCr IOSurface conversion with seed-tracked refresh. Commands retain consumer ownership tokens through GPU retirement. Texture views retain backing leases separately from descriptor indices.
 
-Discarded: a texture or buffer the device made of its own memory, and a heap, where the runtime keeps a purgeable state for it (at least 16 KiB, not memoryless). Never discarded: a texture over a buffer or a surface, a no-copy buffer, a view, a resource placed in a heap, a drawable, and a resource that
+Binary archives and the read-only system cache populate the runtime cache directory, isolated by runtime build identity. Imports preserve the generation lock, byte accounting and version record. A system-cache writer publishes readable files; ordinary applications create no publication worker. Pipeline creation and cache decoding remain runtime operations.
 
-- a command buffer being recorded or in flight names,
-- has a live view, a texture over it or a resource placed in it,
-- has handed out its CPU pointer (`contents`) or GPU address (`gpuAddress`), which Metal keeps for the resource's life.
+## Validation
 
-Triggers: the system's memory pressure event (every idle Volatile or Empty resource), and age (idle for the runtime's spare block age, ten seconds).
+Host regression tests cover descriptor-index exhaustion and retirement, completion timeouts, concurrent cache imports, cache ownership checks, heap placement, indirect declarations, texture views and heap retention behind an unsignaled event.
 
-After a discard: NonVolatile places the resource again and answers Empty; a query answers Empty and places nothing; any other use places it again with zeroed memory and leaves its state Empty. A placement that fails behaves as a failed allocation.
+End-to-end macOS 27.3 (`26C5035r`) rendering, live window dragging, zero-copy host-import linear textures and fault-free SMMU/GPU execution have been validated on `sheng` (Adreno 740).
 
-`gpu-purge=0` keeps the state without discarding anything (`NATIVE_METAL_PURGE=0` selects the same in a process).
+## Local compatibility repairs carried in this candidate
 
-## Video surface textures
+This overlay is based on AdrenoMetal `a4f768f`. It retains the arm64e x30 PAC reservation and immutable Vulkan callback-chain copy, QuartzCore image-relative BGRA patch and three-state permission restoration, checked texture transfer ranges, per-resource commit/lifetime waits and bounded compiler requests. The explicit diagnostic origin remains attached to deferred encoding and callbacks. Failed command buffers deliver scheduled handlers before completed handlers without reporting a successful GPU schedule. The old forced `TU_DEBUG=sysmem,nocb` default is intentionally absent.
 
-A two-plane YCbCr texture over an IOSurface (a video frame: `MTLPixelFormatYCBCR8_420_2P` or `YCBCR10_420_2P` over plane 0, which QuartzCore asks for on a device of the Apple families) of `ShaderRead` usage alone is made over the surface's planes: a function that samples it reads the planes' own bytes through the no-copy import and converts them as Metal does, and no converted image of the picture's size (63 MiB in half floats for 3840 x 2160, with a staging copy of the planes) is made or kept. A binding that cannot read the planes in place (a `read()`, a gather, a comparison) makes the image at that binding; any other call that names the texture (a blit, a view, `getBytes`) makes the texture with its image, as before, and uses that from then on. Textures of another usage, format or plane, and those whose planes the device cannot view as a texel buffer, are made with their image. The surface stays imported and counted in use while a command buffer in flight names its texture.
-
-`gpu-ycbcr-planes=0` makes every such texture with its converted image (`NATIVE_METAL_YCBCR_PLANES=0` selects the same in a process).
-
-## Shader caches and priming
-
-Each process keeps its pipeline cache in the first directory its sandbox lets it write: the same-user shared directory, then Metal's own cache directory. Compiler replies for source and stitched libraries are kept beside it. A cache entry's access time is refreshed on a hit until the platform refuses the change once.
-
-The render server primes Metal libraries in the background while it draws nothing. On macOS any command buffer in the last quarter second counts as drawing.
-
-### System shader cache (macOS)
-
-The render server and the apps are different users, and a sandboxed process may not write the user's shared directory. The render server therefore fills one directory that every process reads:
-
-- The kernel makes `/private/var/tmp/NativeAdrenoMetal.cache` at boot (owner `_windowserver`, mode 0755), a place the render server's sandbox lets it write, and shows it read-only at `/Library/GPUBundles/NativeAdrenoMetal.cache`, which every sandbox that may use graphics can read.
-- The render server opens its device in the first directory. Its pipeline cache entries, driver pipeline data and compiler replies are readable by everyone, and it primes every library of the list except those of other GPUs' driver bundles (`/System/Library/Extensions/*.bundle`).
-- Every other process asks its own cache first and the second directory for what that lacks. It never writes there.
-- A reader trusts the directory by who can write it: the directory, every directory on the way to an entry and the entry must be owned by root or `_windowserver` and not writable by group or others, and each is opened without following a link. An entry is then checked like one of the process's own cache. A level that fails is not read and is counted.
-
-Without the kernel's directory the render server keeps its own cache and primes only the libraries of bundles loaded in its own process. `gpu-prime-system=0` selects the same and stops every process from reading the system directory. Mesa's own disk cache stays per process; the driver's compiled pipelines reach other processes through the runtime's pipeline data entries.
-
-## Telemetry table
-
-With `diag=1`, the render server sends its telemetry table to the kernel log (`[metal table]`, shown with `log-gpu=1`) every six seconds and to the system log every thirty (`NativeAdrenoMetal table:`). The kernel keeps the first 48 rows of at most 90 characters. Memory rows come first: `MEM` (MiB by kind and Turnip's BO cache), `MK`, `MKb`, `MKc` (blocks by size class: pooled, empty, spare, dedicated images, dedicated buffers), `ML` (lazily allocated blocks and the MiB the driver backed), `PG` (declared purgeable), `PGb` (MiB discarded now, by pressure and by age, placed again by request and by another use, Empty answers), `PGc` (MiB declared, MiB never discardable because a pointer or address was handed out, what the last pass left in use, tied or young, failed placements), `PU` (only when a command named a discarded resource whose caller had not set it NonVolatile: the count and the first two callers' return addresses), `PE` (memory pressure events and held surface imports), `YC` (two-plane YCbCr surface textures made over their planes and made with a converted image, images made later at a binding, textures another call made whole, converted images alive and their MiB, then the textures that kept their image by reason: device, layout, swizzle, plane offset, element count, planes past the surface, no texel buffer view), `RM`, `PS` and `MA` (allocation call stacks). Compile rows follow: `T` (pipeline, library, compiler and function creation), `VP` (driver pipelines made at creation and at draws, with the driver's time), `V`, `SC`, `PR` (priming), `PRb` (priming scope: 1 loaded bundles, 2 whole system; libraries compiled and left out; system cache state: 0 none, 1 read, 2 filled here, 3 refused; entries and KiB published), `SY` (in a process that reads the system cache: entries it answered and their KiB, contents refused, levels refused for owner or mode, compiler replies) and `FL`. `TH` rows list the threads that used the most CPU since the last table. Other processes write one `NativeAdrenoMetal work:` line to the system log every thirty seconds while their compile counts change; its `cache hit/miss` are the lookups its caches answered and those compiled in the process, and `system` the entries the system cache answered. The `NativeAdrenoMetal cache:` line names the process's cache directory, its user and the system cache's state. They also write a `NativeAdrenoMetal memory:` line each time their runtime blocks pass the next power of two from 64 MiB (blocks, bytes placed, declared purgeable, discarded) and a `NativeAdrenoMetal purge:` line for each pass that discarded something. With `diag=1` or `log-gpu=1`, any process writes a `NativeAdrenoMetal late use:` line for each of its first four callers that name a discarded resource without setting it NonVolatile first.
+Priming records include library size/mtime and the current runtime/Turnip cohort; completed attempts clear the crash marker immediately, cancelled passes remain incomplete, and missing libraries count as failures. The macOS standalone Shader Cache worker resolves the optional origin scope through the loaded plugin. Target builds still require the platform SDK; host-only checks are separate from hardware acceptance.
 
 ## Frame diagnostics
 

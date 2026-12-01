@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef NATIVE_ADRENO_VM_H
 #define NATIVE_ADRENO_VM_H
+#include "NativeAdrenoABI.h"
 #include "NativeAdrenoSmmuMemory.h"
 #include "ArmSmmu4KStreams.h"
 #include "NativeAdrenoHandleIndex.h"
+#include "NativeAdrenoPhysPageIndex.h"
 struct NativeAdrenoVmRegion {
     NativeAdrenoTablePages *tables;
     ArmSmmu4KLiveArena *arena;
@@ -63,9 +65,50 @@ extern "C" volatile uint32_t native_adreno_sync_audit[6];
  * and the driver's own synchronized buffers are cleaned and invalidated at every map, unmap and submission like memory nobody
  * declared. */
 extern "C" volatile uint32_t native_adreno_maint_all;
+/* OPT-A1: gpu-maint-scoped=0/1 (read at first use; ~0 until then; default 1 after #678/#681 KEEP; overridden by gpu-maint-scoped=0 or gpu-maint-all=1). */
+extern "C" volatile uint32_t native_adreno_maint_scoped;
+/* M4.8 P0-B1: gpu-impw-seed-skip=0/1/2 (~0 until first use; default 1: skip WorkSubmit dc cvac on READ-only
+ * impw entries with matching cpu_tag and covered page range; 2: also skip WRITE WorkSubmit clean; 0: off).
+ * WorkComplete acquireImportedScoped (dc civac) is never skipped in any mode. */
+extern "C" volatile uint32_t native_adreno_impw_seed_skip;
+/* OBS-3 submit manifest stats & OPT-A1 / P0-B1 scoped maintenance skip counters.
+ * [0] = all processes, [1] = render server (WindowServer, stats_slot_ == 0).
+ * Slots: 0 total, 1 with_manifest, 2 complete, 3 no_man, 4 unbound, 5 dgc, 6 heap,
+ *        7 unres, 8 trunc, 9 alias_uncertain, 10 chunk_split, 11 inv_handle,
+ *        12 actual_sub_kib, 13 scoped_sub_kib, 14 scoped_wholebo_kib, 15 scoped_ro_clean_kib,
+ *        16 actual_comp_kib, 17 scoped_comp_kib, 18 alias_merged,
+ *        19 max_accesses_seen, 20 max_care_impw_seen, 21 ws_pid,
+ *        22 opt_a1_submit_skipped, 23 opt_a1_complete_skipped,
+ *        24 p0b1_seed_skip_calls, 25 p0b1_seed_skip_kib. */
+extern "C" volatile uint64_t native_adreno_obs3_stats[2][26];
+struct NativeAdrenoManifestEntry {
+    uint64_t vm_handle;
+    uint32_t offset_pages;
+    uint32_t page_count;
+    uint8_t  access; /* bit0 READ, bit1 WRITE */
+    uint64_t cpu_tag; /* M4.8 P0-B1: 0 = untracked/no-skip */
+};
+struct NativeAdrenoSubmitManifest {
+    bool     has_manifest;
+    bool     complete;
+    bool     has_cpu_tags;
+    uint32_t reasons; /* bits 0..7 wire reasons, bit 8 kernel_invalid_handle */
+    uint32_t count;
+    uint64_t seq;
+    NativeAdrenoManifestEntry entries[NativeAdrenoAbiMaxManifestLegacyAccesses];
+};
+/* OPT-E1: physical page identity of a GPU-written mapping captured at submit time. */
+struct NativeAdrenoWriteTarget {
+    uint64_t first_pa;
+    uint64_t mid_pa;
+    uint64_t last_pa;
+    uint64_t byte_len;
+};
 class NativeAdrenoVm final {
     friend class NativeAdrenoSubmit;
     bool may_have_run_=false;  // Serialized with submission and address-space teardown.
+    enum : uint8_t { AliasSelf = 1, AliasOwned = 2 };
+    struct AliasEdge { uint32_t a, b; }; /* symmetric live imported alias pair (a < b, mappings_[] indices) */
     struct Mapping {
         NativeAdrenoMemory *memory=nullptr;
         uint64_t handle=0,iova=0;
@@ -73,6 +116,12 @@ class NativeAdrenoVm final {
         unsigned permissions=0,writeback=0,shareability=0,jobs=0,upper=0;
         uint32_t care=UINT32_MAX;   /* its place in care_ (UINT32_MAX: not there) */
         uint8_t kind=0,work=0;      /* NativeAdrenoMappingKind, and the Work bits it was counted with */
+        uint8_t alias_flags=0;      /* AliasSelf | AliasOwned */
+        uint32_t alias_peers=0;     /* incident count in alias_edges_ */
+        uint64_t phys_min=0,phys_max=0; /* [min physical, max physical+bytes) of mapped spans */
+        uint64_t last_cleaned_cpu_tag=0; /* M4.8 P0-B1: last cpu_tag cleaned by publishForDevice */
+        uint32_t cleaned_lo_page=0,cleaned_hi_page=0; /* half-open 4 KiB page range [lo, hi) cleaned for tag */
+        uint32_t gpu_write_jobs=0; /* M4.8 R1-2: submitted GPU-write jobs not yet retired via acquireImported* */
     };
     /* What the passes owe a mapping in the current mode: cleaning before a submission, invalidating after a completion, a look at
      * its pages' write-combined attribute; and how the counters took it (coherent at a submission, and at a completion). */
@@ -86,6 +135,7 @@ class NativeAdrenoVm final {
     size_t care_count_=0;
     size_t kind_count_[NativeAdrenoKindCount]{},kind_work_[NativeAdrenoKindCount]{};   /* mapped objects by kind, and those with WorkSubmit */
     size_t submit_skips_=0,complete_skips_=0;   /* the mappings a submission and a completion leave alone as coherent */
+    size_t reassert_count_=0;   /* M4.8 R1-3: live mappings with WorkReassert in care_ */
     uint32_t mode_=UINT32_MAX;
     uint32_t mode() const;
     void sync();
@@ -93,6 +143,15 @@ class NativeAdrenoVm final {
     void delist(Mapping *);
     Mapping *mappings_=nullptr;
     NativeAdrenoHandleIndex index_;   /* live handle -> its mappings_ slot */
+    NativeAdrenoPhysPageIndex phys_index_; /* lazy 4 KiB pfn4 -> owner/refcount for live imported mappings */
+    AliasEdge *alias_edges_=nullptr;
+    size_t alias_edges_count_=0,alias_edges_capacity_=0;
+    uint32_t imported_count_=0,imported_aliases_owned_=0;
+    bool alias_degraded_=false;
+    bool addAliasEdge(uint32_t s1,uint32_t s2);
+    void removeAliasEdgesFor(uint32_t slot);
+    void trackImportedMap(Mapping *record,uint32_t my_slot);
+    void trackImportedUnmap(Mapping *record,uint32_t my_slot);
     size_t free_hint_=0;   /* no free mappings_ slot below it */
     size_t high_=0;   /* no live mappings_ slot at or above it: the walks over every mapping stop there */
     uint64_t write_unmaps_=0;
@@ -133,8 +192,9 @@ class NativeAdrenoVm final {
      * map/unmap pay a full extra audit only every 64th operation (int-139: 4 full walks of the 2 GiB aperture made every map 70 ms). */
     ArmSmmu4KStatus observeStreamsOnly() const;
     ArmSmmu4KStatus observeCheap();
+    static ArmSmmu4KStatus notOurFault(ArmSmmu4KStatus,uint32_t word);
     unsigned since_audit_=0;
-    IOReturn fail(ArmSmmu4KStatus);
+    IOReturn failAt(ArmSmmu4KStatus,unsigned line);
     Mapping *find(uint64_t);
     const Mapping *find(uint64_t) const;
     const Mapping *findIova(uint64_t iova) const;
@@ -173,8 +233,7 @@ public:
     /* Before every submission: cleans and invalidates the CPU caches over every mapped BO a CPU cache can hold a line of that the GPU
      * would not see (whole objects; imported ones through their physical pages). Lines are physically tagged, so this also reaches
      * lines a user mapping of the same pages left behind. Left alone: coherent mappings, memory no CPU mapping caches (write-combined
-     * while trusted, imports their owner maps non-cacheable), every import once IO coherence is proved (the GPU-written ones were
-     * cleaned when mapped and the CPU leaves them alone while the GPU owns them), and the driver's own synchronized buffers, whose
+     * while trusted, imports their owner maps non-cacheable), and the driver's own synchronized buffers, whose
      * writers cleaned what they stored. Only the mappings with such work are visited. */
     IOReturn publishMapped();
     /* The submit path saw a CPU-cached word that DRAM did not hold yet in a client's BO: from now on write-combined BOs are maintained
@@ -185,6 +244,22 @@ public:
      * (an IOSurface) reads what the GPU wrote, not a line prefetched while the GPU ran. Jobs name only their IBs, so every such BO
      * is covered. int-071: an imported render target read back 672 of 4096 texels stale. */
     IOReturn acquireImported();
+    /* OPT-A1: manifest-scoped cache maintenance (falls back to full publishMapped/acquireImported
+     * whenever !complete, gpu-maint-scoped=0, or gpu-maint-all=1; owned BOs are never skipped). */
+    IOReturn publishMappedScoped(const NativeAdrenoSubmitManifest *resolved,bool is_ws);
+    IOReturn acquireImportedScoped(const NativeAdrenoSubmitManifest &manifest,bool is_ws);
+    /* OBS-3 manifest resolution, same-VM physical-page alias closure, and audit counters. */
+    void obs3AuditSubmit(const NativeAdrenoSubmitManifest *in,NativeAdrenoSubmitManifest *resolved,
+                         int32_t owner_pid,bool is_ws);
+    void obs3AuditComplete(const NativeAdrenoSubmitManifest &manifest,bool is_ws);
+    /* OPT-E1: collect physical page signatures for all GPU-written BOs in a resolved manifest.
+     * Returns false on incomplete manifest, unresolved handle, or overflow (>max_out) so the
+     * caller conservatively falls back to global fence synchronization for this job. */
+    bool collectWriteTargets(const NativeAdrenoSubmitManifest &resolved,
+                             NativeAdrenoWriteTarget *out,uint8_t max_out,uint8_t *out_count) const;
+    /* M4.8 3D-4: extract physical page identity for a live imported mapping handle. */
+    bool describeSurfaceTarget(uint64_t handle,NativeAdrenoWriteTarget *out) const;
+    static bool extractSurfaceTarget(const NativeAdrenoMemory *memory,NativeAdrenoWriteTarget *out);
     /* Diagnostic, never a proof of coherence: the 32-bit word at a mapped GPU address as the kernel's cacheable alias reads it
      * and, when the board installed native_adreno_dram_read32, as DRAM reads it through an uncached mapping (else ~0). */
     IOReturn sampleWord(uint64_t iova,uint32_t *cached,uint32_t *dram) const;
@@ -239,6 +314,9 @@ public:
     /* TLBIASID of this VM's ASID (its translations only), for an ASID about to be given to another table. */
     IOReturn invalidateAsid();
     size_t objectCount() const {return objects_;}
+    /* The mapping a new one at iova would meet first (the first whose last byte is at or past iova), for the map failure record:
+     * its address, bytes, handle, jobs in flight and kind. False when the address lies in no region or nothing is there. */
+    bool occupant(uint64_t iova,uint64_t out[5]) const;
     size_t spanCount() const {return lower_count_+upper_count_;}
     NativeAdrenoVmResult lastResult() const {return result_;}
 };

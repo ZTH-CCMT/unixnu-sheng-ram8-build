@@ -27,6 +27,7 @@
 #include <ptrauth.h>
 #endif
 #include <unistd.h>
+#include <notify.h>
 #include <pwd.h>
 #include <fts.h>
 #include <mach/mach.h>
@@ -39,14 +40,11 @@
 #include "NativeGpuTrace.h"
 #include "NativeMetalBridgePhase.h"
 #include "CacheExport.h"
+#if !TARGET_OS_OSX
 #include "PrimeShaders.h"
+#endif
 #include "ExceptionDiag.h"
 
-extern "C" {
-volatile uint32_t native_prime_compiling, native_prime_libraries_done, native_prime_libraries_total,
-    native_prime_made, native_prime_rate, native_prime_functions_resumed;
-volatile uint32_t native_prime_libraries_primed, native_prime_libraries_skipped, native_prime_scope;
-}
 
 #if TARGET_OS_OSX
 #include "IOGPUMetalDeviceShim.h"
@@ -218,6 +216,19 @@ static bool bootArgSet(const char *key) {
     const char *at = bootArgToken(args, key);
     const size_t length = strlen(key);
     return at && (at[length] == 0 || at[length] == ' ');
+}
+static bool bootArgValue(const char *prefix, char *out, size_t outCap) {
+    if (!out || outCap < 2) return false;
+    char args[1100] = {};
+    size_t size = sizeof args - 1;
+    if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) != 0) return false;
+    const char *at = bootArgToken(args, prefix);
+    if (!at) return false;
+    const char *val = at + strlen(prefix);
+    size_t n = 0;
+    while (val[n] && val[n] != ' ' && n + 1 < outCap) { out[n] = val[n]; ++n; }
+    out[n] = 0;
+    return n > 0;
 }
 // `site` is the slid address of that branch in the running QuartzCore; any other word there is left alone (0x6E41).
 [[maybe_unused]] static unsigned patchFramebufferBranch(Gpu *gpu, uintptr_t site) {
@@ -419,6 +430,14 @@ static id clientDevice(unsigned port) {
     }
     // IOSurfaces this GPU reads or writes must be plain rows, as in the render server.
     CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+#if TARGET_OS_OSX
+    if (geteuid() == 0 && getenv("NATIVE_METAL_PRIMER")) {
+        const std::string root = systemcache::writerDirectory();
+        if (root.empty()) return nil;
+        native_bridge_metal_system_cache(nullptr, nullptr, 0, true);
+        return native_bridge_metal_open(turnip, root.c_str(), registryID, nullptr);
+    }
+#endif
     char candidates[3][512] = {};
     if (!confstr(_CS_DARWIN_USER_CACHE_DIR, candidates[0], sizeof candidates[0] - 16)) candidates[0][0] = 0;
     if (!confstr(_CS_DARWIN_USER_TEMP_DIR, candidates[1], sizeof candidates[1] - 16)) candidates[1][0] = 0;
@@ -526,10 +545,7 @@ static id deviceForPort(unsigned port) {
             }
         } attempt{opening, retryAfter};
         exceptiondiag::start(); // the throw site of an uncaught exception, for the kernel's THROW row (ExceptionDiag.h)
-        // No concurrent binning in any Metal process: with it BV ran ahead of BR and the two stopped waiting on each other inside a pass
-        // (int-261p, int-262, and in system memory int-265). Without it Turnip's autotune picks tile memory (GMEM) or system memory per
-        // pass: i553 forced system memory for every pass, the GPU busy 19 % at 680 MHz. A tile store writes whole 16x4 blocks, which the
-        // runtime keeps within a texture's rows (bridge patch 0016).
+        // /private/var/ngpu/tu_debug, when present, holds TU_DEBUG for every Metal process (the boot argument tu-debug= comes after it).
         if (FILE *flags = fopen("/private/var/ngpu/tu_debug", "r")) {
             char line[128] = {};
             if (fgets(line, sizeof line, flags)) {line[strcspn(line, "\n")] = 0; setenv("TU_DEBUG", line, 1);}
@@ -545,22 +561,128 @@ static id deviceForPort(unsigned port) {
                     strlcpy(value, at + strlen("tu-debug="), sizeof value);
                     value[strcspn(value, " ")] = 0;
                     setenv("TU_DEBUG", value, 1);
+                    // Turnip's log (what perf and the other flags print) goes to the system log and to a file of this process beside
+                    // the frame trace: a daemon's stderr goes nowhere, and the system log keeps warnings and errors only.
+                    setenv("MESA_LOG", "file,syslog", 0);
+                    char log[96];
+                    mkdir("/private/var/tmp/NativeAdrenoMetal.trace", 0755);
+                    snprintf(log, sizeof log, "/private/var/tmp/NativeAdrenoMetal.trace/mesa-%s-%d.log", getprogname(), (int)getpid());
+                    setenv("MESA_LOG_FILE", log, 0);
                 }
         }
-        // Every pass renders in system memory with the 8-bit BGRA framebuffer (fb-bgra=1): measured against tile memory with the swap of
-        // GMEM loads and stores fixed (patches/mesa/turnip-gmem-mutable-swap.patch, lock screen 99.5 % equal to the RGhA picture), the GPU time per
-        // command buffer was no better (17.8 ms mean and 56.1 ms at p95 in tile memory, 17.1 and 52.1 in system memory), and one home screen frame
-        // still came out with red and blue exchanged. tu-debug= overrides this for experiments.
-        setenv("TU_DEBUG", bootArgSet("fb-bgra=1") ? "sysmem,nocb" : "nocb", 0);
+        // Turnip chooses each pass's rendering: tile memory (GMEM) or system memory, by its own rules (a pass with a memoryless
+        // attachment or a feedback loop in tile memory, a pass of few draws in system memory, the others by the bandwidth each would
+        // take). A pass in system memory has no tile load and store, which is what a screen-size pass that
+        // draws on a small part of its target otherwise pays for whole. The colour order of GMEM loads and stores is the image's own
+        // swap on the memory side (patches/mesa/turnip-gmem-memory-side-swap.patch). The RM row of the memory log counts both kinds;
+        // tu-debug= (for instance gmem,nocb: every pass in tile memory, no concurrent binning) overrides this.
+        // A7xx bins on BV while BR renders; Turnip retains its per-pass LRZ, query and hardware-binning checks.
+        setenv("tu_allow_concurrent_binning", bootArgSet("tu-cb=0") ? "false" : "true", 1);
+        // A740 has the sampler's built-in border constants; custom colors retain Turnip's table route.
+        setenv("tu_enable_fast_border_color_for_undefined_formats", bootArgSet("tu-fbc=0") ? "false" : "true", 1);
         // diag=1 turns on every diagnostic of the GPU stack in this process: the frontend's frame trace, Turnip's pass stamps and
         // submission ring, the runtime's stage ring, and in the render server the status and telemetry lines. Without it none of them runs.
         if (bootArgSet("metal-chain=1")) setenv("SHENG_METAL_CHAIN", "1", 1);
         else unsetenv("SHENG_METAL_CHAIN");
+        const bool phase1 = bootArgSet("phase1-obs=1");
+        if (phase1) setenv("SHENG_PHASE1_OBS", "1", 1); else unsetenv("SHENG_PHASE1_OBS");
+        if (phase1 && bootArgSet("phase1-stamps=1")) setenv("SHENG_PHASE1_STAMPS", "1", 1);
+        else unsetenv("SHENG_PHASE1_STAMPS");
+        if (phase1 && bootArgSet("phase1-sh=1")) setenv("SHENG_PHASE1_SH", "1", 1);
+        else unsetenv("SHENG_PHASE1_SH");
+        // m2v-dyn-fb=0: disable OPT-B1 dynamic attachment feedback loop state, falling back
+        // to static VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT on the same binary.
+        if (bootArgSet("m2v-dyn-fb=0")) setenv("METAL2VULKAN_DYN_FEEDBACK_LOOP", "0", 1);
+        else unsetenv("METAL2VULKAN_DYN_FEEDBACK_LOOP");
+        // m2v-fe-dedup=0: disable OPT-FE Tier-1 frontend/runtime render-state value deduplication.
+        if (bootArgSet("m2v-fe-dedup=0")) setenv("METAL2VULKAN_FE_DEDUP", "0", 1);
+        else unsetenv("METAL2VULKAN_FE_DEDUP");
+        // m2v-pass-fusion=0: disable OPT-PF Part A same-CB adjacent safe render-encoder fusion (default 1 after #678/#681 KEEP).
+        if (bootArgSet("m2v-pass-fusion=0")) unsetenv("METAL2VULKAN_PASS_FUSION");
+        else setenv("METAL2VULKAN_PASS_FUSION", "1", 1);
+        // m2v-fb-inpass=0: disable OPT-FB-INPASS in-pass BY_REGION feedback barriers + lazy begin (default 1 after M4 #699 KEEP + cross-pixel guard).
+        if (bootArgSet("m2v-fb-inpass=0")) unsetenv("METAL2VULKAN_FB_INPASS");
+        else setenv("METAL2VULKAN_FB_INPASS", "1", 1);
+        // m2v-cpu-prof=1: enable M4.6 single-frame exclusive WS/App CPU recording profiler (default 0).
+        if (bootArgSet("m2v-cpu-prof=1")) setenv("METAL2VULKAN_CPU_PROF", "1", 1);
+        else unsetenv("METAL2VULKAN_CPU_PROF");
+        // phase1-im-detail=1: enable M4.6 bounded IC3 > 256 KiB detail logging (Pitch/RenderReach/Alignment/ImageMemory; default 0).
+        if (bootArgSet("phase1-im-detail=1")) setenv("SHENG_PHASE1_IM_DETAIL", "1", 1);
+        else unsetenv("SHENG_PHASE1_IM_DETAIL");
+        // m2v-surface-use-cmdbuf=0: revert render-server IOSurface use-count tracking to NBTexture lifetime (default 1 = in-flight command buffer lifetime, fixing C2 CAImageQueue deadlock).
+        if (bootArgSet("m2v-surface-use-cmdbuf=0")) setenv("METAL2VULKAN_SURFACE_USE_CMDBUF", "0", 1);
+        else unsetenv("METAL2VULKAN_SURFACE_USE_CMDBUF");
+        // M6.2..M6.4 wired GPU memory reclamation (M5.0 promoted default ON; =0 kill-switches preserved).
+        if (bootArgSet("m2v-lazy-staging=0")) unsetenv("METAL2VULKAN_LAZY_STAGING");
+        else setenv("METAL2VULKAN_LAZY_STAGING", "1", 1);
+        if (bootArgSet("m2v-trim-reserves=0")) unsetenv("METAL2VULKAN_TRIM_RESERVES");
+        else setenv("METAL2VULKAN_TRIM_RESERVES", "1", 1);
+        char m6Val[32] = {};
+        if (bootArgValue("m2v-reserve-idle-ms=", m6Val, sizeof m6Val)) setenv("METAL2VULKAN_RESERVE_IDLE_MS", m6Val, 1);
+        else unsetenv("METAL2VULKAN_RESERVE_IDLE_MS");
+        if (bootArgValue("m2v-reserve-low-water-mb=", m6Val, sizeof m6Val)) setenv("METAL2VULKAN_RESERVE_LOW_WATER_MB", m6Val, 1);
+        else unsetenv("METAL2VULKAN_RESERVE_LOW_WATER_MB");
+        if (bootArgSet("tu-bo-cache-trim=0")) unsetenv("TU_DARWIN_BO_CACHE_IDLE_TRIM");
+        else setenv("TU_DARWIN_BO_CACHE_IDLE_TRIM", "1", 1);
+        if (bootArgValue("tu-bo-cache-max-bo-mb=", m6Val, sizeof m6Val)) setenv("TU_DARWIN_BO_CACHE_MAX_BO_MB", m6Val, 1);
+        else unsetenv("TU_DARWIN_BO_CACHE_MAX_BO_MB");
+        if (bootArgValue("tu-bo-cache-max-mb=", m6Val, sizeof m6Val)) setenv("TU_DARWIN_BO_CACHE_MAX_MB", m6Val, 1);
+        else unsetenv("TU_DARWIN_BO_CACHE_MAX_MB");
+        // tu-autotune=0..4: M5.0 promoted default ON = profiled (tu-autotune=1); =0 restores legacy bandwidth mode.
+        unsetenv("TU_AUTOTUNE_ALGO");
+        unsetenv("TU_AUTOTUNE_FLAGS");
+        if (bootArgSet("tu-autotune=0")) {
+            // Explicit override back to default bandwidth autotuner.
+        } else if (bootArgSet("tu-autotune=2")) {
+            setenv("TU_AUTOTUNE_ALGO", "profiled", 1);
+            setenv("TU_AUTOTUNE_FLAGS", "tune_small", 1);
+        } else if (bootArgSet("tu-autotune=3")) {
+            setenv("TU_AUTOTUNE_ALGO", "bandwidth", 1);
+            setenv("TU_AUTOTUNE_FLAGS", "big_gmem", 1);
+        } else if (bootArgSet("tu-autotune=4")) {
+            setenv("TU_AUTOTUNE_ALGO", "prefer_gmem", 1);
+        } else {
+            setenv("TU_AUTOTUNE_ALGO", "profiled", 1);
+        }
+        // tu-linear-exact-h=0: disable OPT-C exact-height linear layout for explicit-modifier sampled images.
+        if (bootArgSet("tu-linear-exact-h=0")) setenv("TU_EXPLICIT_LINEAR_EXACT_HEIGHT", "0", 1);
+        else unsetenv("TU_EXPLICIT_LINEAR_EXACT_HEIGHT");
+        // OPT-C-RT exact-height linear layout for explicit-modifier COLOR_ATTACHMENT images (M5.0 promoted default ON; =0 kill-switch).
+        if (bootArgSet("tu-linear-exact-h-rt=0") || bootArgSet("tu-rt-h=0"))
+            unsetenv("TU_EXPLICIT_LINEAR_EXACT_HEIGHT_RT");
+        else setenv("TU_EXPLICIT_LINEAR_EXACT_HEIGHT_RT", "1", 1);
+        // Inline encoding on caller thread (gEncodeThread=0; M5.0 promoted default ON; =0 kill-switch).
+        if (bootArgSet("m2v-inline-encode=0") || bootArgSet("m2v-inline=0"))
+            unsetenv("METAL2VULKAN_INLINE_ENCODE");
+        else setenv("METAL2VULKAN_INLINE_ENCODE", "1", 1);
+        // M4.7 kill-switches (all default ON = 1; =0 disables).
+        if (bootArgSet("m2v-dontcare-store=0")) setenv("METAL2VULKAN_DONTCARE_STORE", "0", 1);
+        else unsetenv("METAL2VULKAN_DONTCARE_STORE");
+        if (bootArgSet("m2v-over-directional=0")) setenv("METAL2VULKAN_OVER_DIRECTIONAL", "0", 1);
+        else unsetenv("METAL2VULKAN_OVER_DIRECTIONAL");
+        if (bootArgSet("m2v-over-seed-skip=0")) setenv("METAL2VULKAN_OVER_SEED_SKIP", "0", 1);
+        else unsetenv("METAL2VULKAN_OVER_SEED_SKIP");
+        // M4.8 / M7 Wave 1 capability, MSAA, and transaction-present toggles (boot-arg A/B controllable).
+        if (bootArgSet("m2v-mac-family=0")) setenv("METAL2VULKAN_MAC_FAMILY", "0", 1);
+        else unsetenv("METAL2VULKAN_MAC_FAMILY");
+        if (bootArgSet("m2v-msaa=1")) setenv("NATIVE_METAL_SINGLE_SAMPLE", "0", 1);
+        else unsetenv("NATIVE_METAL_SINGLE_SAMPLE");
+        if (bootArgSet("m2v-honest-samples=1")) setenv("METAL2VULKAN_HONEST_SAMPLES", "1", 1);
+        else unsetenv("METAL2VULKAN_HONEST_SAMPLES");
+        if (bootArgSet("m2v-wait-sched-surface=0")) setenv("METAL2VULKAN_WAIT_SCHED_SURFACE", "0", 1);
+        else unsetenv("METAL2VULKAN_WAIT_SCHED_SURFACE");
         if (bootArgSet("diag=1") || bootArgSet("gpu-trace=1") || bootArgSet("metal-chain=1")) setenv("SHENG_DIAG", "1", 1);
         else unsetenv("SHENG_DIAG");
+        if (getenv("SHENG_DIAG")) {
+            char boot[64] = {};
+            size_t size = sizeof boot - 1;
+            if (!sysctlbyname("kern.bootsessionuuid", boot, &size, nullptr, 0)) setenv("NATIVE_METAL_BOOT_SESSION", boot, 1);
+            setenv("METAL2VULKAN_ENCODER_TIMES", "8ms", 1);
+            setenv("METAL2VULKAN_QUEUE_TIMES", "1", 1);
+        }
         if (bootArgSet("gpu-trace=1")) setenv("SHENG_GPU_TRACE", "1", 1);
         else unsetenv("SHENG_GPU_TRACE");
-        // metal-flow=1 enables the lowering thread, commit submission and the warm pass; =0 states the default. Either logs the FL counts
+        // The bridge's work placement (metal-flow=<bits>, read below). Any value logs the FL counts
         // (native_bridge_metal_open), so two runs compare without diag=1's own cost.
         // gpu-purge=0: the bridge discards nothing of what callers declare Volatile (NativeMetalPurge.rs), for a comparison on the
         // same image. Read by the bridge as the device opens.
@@ -570,13 +692,59 @@ static id deviceForPort(unsigned port) {
         // for a comparison on the same image. Read by the bridge at the first such texture.
         if (bootArgSet("gpu-ycbcr-planes=0")) setenv("NATIVE_METAL_YCBCR_PLANES", "0", 1);
         else unsetenv("NATIVE_METAL_YCBCR_PLANES");
-        if (bootArgSet("metal-flow=0")) setenv("NATIVE_METAL_FLOW", "0", 1);
-        else if (bootArgSet("metal-flow=1")) setenv("NATIVE_METAL_FLOW", "1", 1);
-        else unsetenv("NATIVE_METAL_FLOW");
+        // Turnip compiles inside vkCreate*Pipelines on the calling thread: the runtime makes the call there instead of on a thread it
+        // starts for it (its relay exists for a driver whose compiler service takes the asking thread's class).
+        setenv("METAL2VULKAN_COMPILE_ON_ASKING_THREAD", "1", 1);
+        // metal-tile=1: the device also answers the family that has tile shaders (bridge: tile_shaders_offered).
+        if (bootArgSet("metal-tile=1")) setenv("NATIVE_METAL_TILE", "1", 1); else unsetenv("NATIVE_METAL_TILE");
+        {
+            // metal-flow=<bits>: 1 the lowering thread, 2 commit submission, 4 the warm pass; all three without the argument.
+            char args[1100] = {}, flow[16] = "";
+            size_t size = sizeof args - 1;
+            if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0)
+                if (const char *at = bootArgToken(args, "metal-flow=")) {
+                    strlcpy(flow, at + strlen("metal-flow="), sizeof flow);
+                    flow[strcspn(flow, " ")] = 0;
+                }
+            if (flow[0]) setenv("NATIVE_METAL_FLOW", flow, 1);
+            else unsetenv("NATIVE_METAL_FLOW");
+        }
         if (bootArgSet("wallpaper-freeze=1")) setenv("NATIVE_METAL_FREEZE_WALLPAPER", "1", 1);
         // log-gpu=1: the GPU stack's log lines (NSLog, the pipeline journal); off without it.
         if (bootArgSet("log-gpu=1")) setenv("SHENG_LOG_GPU", "1", 1);
         else unsetenv("SHENG_LOG_GPU");
+#if TARGET_OS_OSX
+        // ci-mps=0 selects Core Image's own blur kernels. Core Image reads this at its first blur;
+        // an explicit environment value takes precedence.
+        if (bootArgSet("ci-mps=0")) setenv("CI_ENABLE_MPS", "0", 0);
+        if (!strcmp(getprogname(), "iconservicesagent")) {
+            char args[1100] = {};
+            size_t size = sizeof args - 1;
+            if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0)
+                if (const char *at = bootArgToken(args, "icon-cb=")) {
+                    unsigned first = 0, count = 0, pass = 0, skipFirst = 0, skipLast = 0;
+                    const int fields = sscanf(at + strlen("icon-cb="), "%u:%u:%u:%u:%u", &first, &count, &pass, &skipFirst, &skipLast);
+                    if ((fields == 2 || fields == 5) && first && count && count <= 32) {
+                        char range[32];snprintf(range, sizeof range, "%u:%u", first, count);
+                        setenv("NATIVE_METAL_DUMP_CB", range, 0);
+                        setenv("NATIVE_METAL_DUMP_LOG", "1", 0);
+                        setenv("NATIVE_METAL_DUMP_FILE", "1", 0);
+                        setenv("NATIVE_METAL_DUMP_PASS", "1", 0);
+                        setenv("NATIVE_METAL_DUMP_INPUTS", "1", 0);
+                        setenv("NATIVE_METAL_DUMP_DRAWS", "1:64", 0);
+                        setenv("NATIVE_METAL_DUMP_WORDS", "32", 0);
+                        setenv("NATIVE_METAL_DUMP_FUNCTIONS", "filter_distance,alpha_effect,accumulator,stroke_lines,plane_color,primitive_image", 0);
+                        setenv("NATIVE_METAL_WARNINGS", "1", 0);
+                        setenv("METAL2VULKAN_LOG_PASSES", "RG16Float:*", 0);
+                        setenv("METAL2VULKAN_LOG_SHADOWS", "1", 0);
+                        if (fields == 5 && pass && skipFirst && skipLast >= skipFirst) {
+                            char skip[48];snprintf(skip, sizeof skip, "%u:%u:%u", pass, skipFirst, skipLast);
+                            setenv("NATIVE_METAL_SKIP_DRAWS", skip, 0);
+                        }
+                    }
+                }
+        }
+#endif
 #if TARGET_OS_OSX
         // macOS: Turnip opens the accelerator by class (AGXAccelerator here); the display takes plain rows (no Apple framebuffer or IOSurface
         // compression). The runtime keeps its default block size: the virtual-machine board shrank it for a 512 MiB GPU pool, which this
@@ -593,7 +761,26 @@ static id deviceForPort(unsigned port) {
             if (!bootArgSet("gpu-prime-system=0"))
                 native_bridge_metal_system_cache(systemcache::kReaderPath, systemcache::kOwners, 2, false);
             device = clientDevice(port);
-            if (device) iogpu::install(device, port);
+            if (device) {
+                iogpu::install(device, port);
+                if (phase1 && getenv("SHENG_PHASE1_OUT")) {
+                    atexit([] { native_bridge_metal_phase1_flush(); });
+                    pthread_attr_t attr;
+                    pthread_attr_init(&attr);
+                    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+                    pthread_attr_setstacksize(&attr, 1u << 20);
+                    pthread_t obs;
+                    if (!pthread_create(&obs, &attr, [](void *) -> void * {
+                        pthread_setname_np("metal-phase1-obs5");
+                        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+                        for (uint64_t seq = 1;; ++seq) {
+                            native_bridge_metal_phase1_sample(seq);
+                            sleep(6);
+                        }
+                    }, nullptr)) {}
+                    pthread_attr_destroy(&attr);
+                }
+            }
             return device;
         }
 #else
@@ -733,6 +920,28 @@ static id deviceForPort(unsigned port) {
         pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
         pthread_attr_setstacksize(&attributes, 1u << 20);
         // The telemetry table with diag=1 (streamTelemetry); without it the thread does not exist.
+        if (phase1) {
+            atexit([] { native_bridge_metal_phase1_flush(); });
+            int tokDrag = 0, tokCc = 0;
+            notify_register_dispatch("com.unixnu.phase1.ws.corr.snap.drag", &tokDrag,
+                                     dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(int) {
+                native_bridge_metal_phase1_snapshot_corr("drag");
+            });
+            notify_register_dispatch("com.unixnu.phase1.ws.corr.snap.cc", &tokCc,
+                                     dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(int) {
+                native_bridge_metal_phase1_snapshot_corr("cc");
+            });
+            pthread_t observer;
+            if (pthread_create(&observer, &attributes, [](void *) -> void * {
+                pthread_setname_np("metal-phase1");
+                pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+                for (uint64_t seq = 1;; ++seq) {
+                    native_bridge_metal_phase1_sample(seq);
+                    sleep(6);
+                }
+            }, nullptr))
+                os_log_error(OS_LOG_DEFAULT, "NativeAdrenoMetal phase1 observer failed to start");
+        }
         if (getenv("SHENG_DIAG")) {
             pthread_t telemetry;
             pthread_create(&telemetry, &attributes, streamTelemetry, gpu);
@@ -758,12 +967,11 @@ static id deviceForPort(unsigned port) {
                 return nullptr;
             }, gpu);
         }
-        // Every Metal library of the OS through the runtime, 90 s after the render server opened the device (PrimeShaders.h); the boots that froze
-        // or crashed before three minutes never primed anything. Progress is kept in the Data cache directory, so later boots resume.
-        // The translator recurses deeply on large functions: give it the stack of a main thread.
+#if !TARGET_OS_OSX
+        // The iPadOS primer uses an 8 MiB stack for large translated functions.
         pthread_attr_setstacksize(&attributes, 8u << 20);
         pthread_t primer;
-        pthread_create(&primer, &attributes, [](void *) -> void * {
+        if (!bootArgSet("gpu-prime=0")) pthread_create(&primer, &attributes, [](void *) -> void * {
                 pthread_setname_np("native-metal-prime");   // a process sample and the telemetry's TH rows name its CPU time
                 char list[1024];
                 prime::run((id<MTLDevice>)device, gCacheDirectory, 90,
@@ -771,6 +979,7 @@ static id deviceForPort(unsigned port) {
                            gFillsSystemCache);
                 return nullptr;
             }, nullptr);
+#endif
         pthread_attr_destroy(&attributes);
         // The GMEM colour order test (NativeTurnipSwapTest.h), once, 20 s after the device is published: each result line goes to the
         // kernel's GPU trace as a problem record (event 65).

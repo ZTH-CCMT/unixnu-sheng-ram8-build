@@ -24,7 +24,7 @@ def cache_key(lock, toolchain):
         'toolchain': toolchain,
     }
     encoded = json.dumps(inputs, sort_keys=True).encode()
-    return 'sheng-ios27-gpu-v1-' + hashlib.sha256(encoded).hexdigest()
+    return 'sheng-ios27-gpu-v2-' + hashlib.sha256(encoded).hexdigest()
 
 
 def main():

@@ -20,10 +20,10 @@ PROFILE = 'ipados-27.0.1-24A446'
 DUMMY_CHIP = '13579bdf'
 RAM_BYTES = 8 * 1024**3
 DATA_BYTES = 215 * 1024**3
-VERSION = 'V6.3'
+VERSION = 'GPU upstream integration'
 GPU_BOARD_SOURCES = ('GpuPowerProbe.cpp', 'GpuSqeCapture.h', 'BootLog.c')
 TURNIP_KMD = 'src/freedreno/vulkan/tu_knl_darwin.cc'
-TURNIP_KMD_SHA = 'ef48eb2ee59b19c362592b5e3eea6c5453f00dde227b14b0ccfc03123cdb2ec6'
+TURNIP_KMD_SHA = '7d15070535fbd3ac9ddb641e6cfad61db4eda96a6e0ca9cec556167a82539f44'
 SEED_SHA = 'e1bfa6971ef9fe6a27b53474c509cd518325459484230daf7f679642a04323b3'
 XNU_DEFAULT_CFLAGS = (
     '-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers '
@@ -349,7 +349,7 @@ def main():
     plugin = json_file(gpu_reports['gpu-build.json'])
     require(plugin['target'] == 'ios27' and plugin['turnip'] == turnip
             and turnip['profile']['extra_sources'][TURNIP_KMD] == TURNIP_KMD_SHA,
-            'GPU addon did not use the V4.1 Turnip source')
+            'GPU addon does not match the integrated Turnip source')
     print(f'Turnip ios27 source profile {turnip["source_id"]}', flush=True)
 
     gpu_trace_path = tree / 'build/adreno740/gpu-trace-build.json'

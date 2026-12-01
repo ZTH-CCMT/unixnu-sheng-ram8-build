@@ -1,8 +1,8 @@
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index d6f573f..f0a4a86 100644
+index 50a3715..c383442 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -267,6 +267,9 @@ static void
+@@ -274,6 +274,9 @@ static void
  tu_emit_vis_stream_patchpoint(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
                                uint32_t offset)
  {
@@ -12,7 +12,7 @@ index d6f573f..f0a4a86 100644
     struct tu_vis_stream_patchpoint patchpoint = {
        .render_pass_idx = cmd->state.tile_render_pass_count,
        .data = cs->cur,
-@@ -456,6 +459,8 @@ tu7_set_thread_br_patchpoint(struct tu_cmd_buffer *cmd,
+@@ -463,6 +466,8 @@ tu7_set_thread_br_patchpoint(struct tu_cmd_buffer *cmd,
                               bool force_disable_cb)
  {
     tu_cs_emit_pkt7(cs, CP_THREAD_CONTROL, 1);
@@ -21,7 +21,7 @@ index d6f573f..f0a4a86 100644
  
     if (!force_disable_cb) {
        struct tu_cb_control_point info = {
-@@ -477,6 +482,8 @@ tu7_set_thread_both_patchpoint(struct tu_cmd_buffer *cmd,
+@@ -484,6 +489,8 @@ tu7_set_thread_both_patchpoint(struct tu_cmd_buffer *cmd,
                                 struct tu_cs *cs)
  {
     tu_cs_emit_pkt7(cs, CP_THREAD_CONTROL, 1);
@@ -30,7 +30,7 @@ index d6f573f..f0a4a86 100644
  
     struct tu_cb_control_point info = {
        .type = TU_CB_CONTROL_TYPE_PATCHPOINT,
-@@ -4396,6 +4403,9 @@ tu_BeginCommandBuffer(VkCommandBuffer commandBuffer,
+@@ -5225,6 +5232,9 @@ tu_BeginCommandBuffer(VkCommandBuffer commandBuffer,
        switch (cmd_buffer->queue_family_index) {
        case TU_QUEUE_GENERAL:
           TU_CALLX(cmd_buffer->device, tu_init_hw)(cmd_buffer, &cmd_buffer->cs);
@@ -40,7 +40,7 @@ index d6f573f..f0a4a86 100644
           break;
        default:
           break;
-@@ -5360,6 +5370,19 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
+@@ -6187,6 +6197,19 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
     tu_cs_end(&cmd_buffer->draw_cs);
     tu_cs_end(&cmd_buffer->draw_epilogue_cs);
  
@@ -60,7 +60,7 @@ index d6f573f..f0a4a86 100644
     return vk_command_buffer_end(&cmd_buffer->vk);
  }
  TU_GENX(tu_EndCommandBuffer);
-@@ -7773,7 +7796,11 @@ tu_emit_consts(struct tu_cmd_buffer *cmd, bool compute)
+@@ -8685,7 +8708,11 @@ tu_emit_consts(struct tu_cmd_buffer *cmd, bool compute)
        return (struct tu_draw_state) {};
  
     struct tu_cs cs;
@@ -73,7 +73,7 @@ index d6f573f..f0a4a86 100644
  
     if (shared_consts->type == IR3_PUSH_CONSTS_SHARED) {
        tu6_emit_shared_consts(&cs, shared_consts, cmd->push_constants, compute);
-@@ -8768,8 +8795,7 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
+@@ -9697,8 +9724,7 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
     cmd->state.last_vs_params.draw_id = draw_id;
     cmd->state.last_vs_params.empty = false;
  
@@ -84,20 +84,26 @@ index d6f573f..f0a4a86 100644
     cmd->state.dirty |= TU_CMD_DIRTY_VS_PARAMS;
  }
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
-index 33cabf4..ac05291 100644
+index 33bb23f..11b053a 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
-@@ -929,10 +929,19 @@ _tu_create_fdm_bin_patchpoint(struct tu_cmd_buffer *cmd,
+@@ -944,12 +944,24 @@ _tu_create_fdm_bin_patchpoint(struct tu_cmd_buffer *cmd,
                                void *state,
                                unsigned state_size)
  {
+-   if (unlikely(!cmd->patchpoints_ctx))
 +   if (unlikely(tu_cs_get_status(cs) != VK_SUCCESS))
 +      return;
-+
 +   assert(cs->writeable);
 +   if (tu_cs_reserve_space(cs, size) != VK_SUCCESS)
 +      return;
-+
++   if (unlikely(!cmd->patchpoints_ctx)) {
+       cmd->patchpoints_ctx = ralloc_context(NULL);
++      if (!cmd->patchpoints_ctx) {
++         tu_cs_fail(cs, VK_ERROR_OUT_OF_HOST_MEMORY);
++         return;
++      }
++   }
     void *data = ralloc_size(cmd->patchpoints_ctx, state_size);
 +   if (!data) {
 +      tu_cs_fail(cs, VK_ERROR_OUT_OF_HOST_MEMORY);
@@ -109,7 +115,7 @@ index 33cabf4..ac05291 100644
     struct tu_fdm_bin_patchpoint patch = {
        .iova = tu_cs_get_cur_iova(cs),
        .size = size,
-@@ -957,6 +966,8 @@ _tu_create_fdm_bin_patchpoint(struct tu_cmd_buffer *cmd,
+@@ -974,6 +986,8 @@ _tu_create_fdm_bin_patchpoint(struct tu_cmd_buffer *cmd,
        hw_viewport_offsets[i] = (VkOffset2D) { 0, 0 };
     }
     apply(cmd, cs, state, (VkOffset2D) {0, 0}, hw_viewport_offsets, num_views, &dummy_config, bins, false);
@@ -119,7 +125,7 @@ index 33cabf4..ac05291 100644
  
     util_dynarray_append(&cmd->fdm_bin_patchpoints, patch);
 diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
-index 33545dc..2134e27 100644
+index dadd072..311124a 100644
 --- a/src/freedreno/vulkan/tu_cs.cc
 +++ b/src/freedreno/vulkan/tu_cs.cc
 @@ -128,6 +128,9 @@ tu_cs_get_offset(const struct tu_cs *cs)
@@ -659,10 +665,10 @@ index 6a66de1..a6964aa 100644
  
        if (skip_empty && !cnt) {
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index 3b512f8..b5933c1 100644
+index 0a76094..ea301dd 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -2665,7 +2665,9 @@ static VkResult
+@@ -2667,7 +2667,9 @@ static VkResult
  tu_init_cmdbuf_start_a725_quirk(struct tu_device *device)
  {
     struct tu_cs shader_cs;
@@ -673,7 +679,7 @@ index 3b512f8..b5933c1 100644
  
     uint32_t raw_shader[] = {
        0x00040000, 0x40600000, // mul.f hr0.x, hr0.x, hr1.x
-@@ -2677,10 +2679,15 @@ tu_init_cmdbuf_start_a725_quirk(struct tu_device *device)
+@@ -2679,10 +2681,15 @@ tu_init_cmdbuf_start_a725_quirk(struct tu_device *device)
  
     tu_cs_emit_array(&shader_cs, raw_shader, ARRAY_SIZE(raw_shader));
     struct tu_cs_entry shader_entry = tu_cs_end_sub_stream(&device->sub_cs, &shader_cs);
@@ -690,7 +696,7 @@ index 3b512f8..b5933c1 100644
  
     tu_cs_emit_regs(&sub_cs, SP_UPDATE_CNTL(A7XX,
              .vs_state = true, .hs_state = true, .ds_state = true,
-@@ -2746,7 +2753,7 @@ tu_init_cmdbuf_start_a725_quirk(struct tu_device *device)
+@@ -2748,7 +2755,7 @@ tu_init_cmdbuf_start_a725_quirk(struct tu_device *device)
     device->cmdbuf_start_a725_quirk_entry =
        tu_cs_end_sub_stream(&device->sub_cs, &sub_cs);
  
@@ -700,10 +706,10 @@ index 3b512f8..b5933c1 100644
  
  static VkResult
 diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
-index dba43f9..f0f2d42 100644
+index 087b4a9..a0f67ff 100644
 --- a/src/freedreno/vulkan/tu_pipeline.cc
 +++ b/src/freedreno/vulkan/tu_pipeline.cc
-@@ -4583,6 +4583,13 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+@@ -4634,6 +4634,13 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
  
     tu_pipeline_builder_emit_state<CHIP>(builder, *pipeline);
  
@@ -717,7 +723,7 @@ index dba43f9..f0f2d42 100644
     if ((*pipeline)->type == TU_PIPELINE_GRAPHICS_LIB) {
        struct tu_graphics_lib_pipeline *library =
           tu_pipeline_to_graphics_lib(*pipeline);
-@@ -5033,6 +5040,15 @@ tu_compute_pipeline_create(VkDevice device,
+@@ -5084,6 +5091,15 @@ tu_compute_pipeline_create(VkDevice device,
  
     if (CHIP == A6XX) {
        tu6_emit_load_state(dev, &pipeline->base, layout);
@@ -734,10 +740,10 @@ index dba43f9..f0f2d42 100644
  
     tu_append_executable(&pipeline->base, v, nir_initial_disasm);
 diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
-index e06cd57..dd739d7 100644
+index dae37df..ec37037 100644
 --- a/src/freedreno/vulkan/tu_queue.cc
 +++ b/src/freedreno/vulkan/tu_queue.cc
-@@ -111,9 +111,13 @@ get_vis_stream_patchpoint_cs(struct tu_cmd_buffer *cmd,
+@@ -112,9 +112,13 @@ get_vis_stream_patchpoint_cs(struct tu_cmd_buffer *cmd,
                            patchpoint_cs) {
        uint32_t *fence = (uint32_t *)patchpoint_cs->fence_bo.bo->map;
        if (*fence == 1) {
@@ -753,7 +759,7 @@ index e06cd57..dd739d7 100644
           *fence_iova = patchpoint_cs->fence_bo.iova;
           return VK_SUCCESS;
        }
-@@ -146,10 +150,17 @@ get_vis_stream_patchpoint_cs(struct tu_cmd_buffer *cmd,
+@@ -147,10 +151,17 @@ get_vis_stream_patchpoint_cs(struct tu_cmd_buffer *cmd,
  
     mtx_unlock(&cmd->device->vis_stream_suballocator_mtx);
  
@@ -774,7 +780,7 @@ index e06cd57..dd739d7 100644
     *fence_iova = patchpoint_cs.fence_bo.iova;
  
     return VK_SUCCESS;
-@@ -285,6 +296,11 @@ resolve_vis_stream_patchpoints(struct tu_queue *queue,
+@@ -286,6 +297,11 @@ resolve_vis_stream_patchpoints(struct tu_queue *queue,
           tu_cs_emit(&sub_cs, 1);
  
           struct tu_cs_entry entry = tu_cs_end_sub_stream(&cs, &sub_cs);
@@ -786,7 +792,7 @@ index e06cd57..dd739d7 100644
           submit_add_entries(queue->device, submit, dump_cmds, &entry, 1);
        }
  
-@@ -441,8 +457,10 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+@@ -442,8 +458,10 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
  
     VkResult result =
        tu_insert_dynamic_cmdbufs(device, &cmd_buffers, &cmdbuf_count);
@@ -798,7 +804,7 @@ index e06cd57..dd739d7 100644
  
     bool has_trace_points = false;
     static_assert(offsetof(struct tu_cmd_buffer, vk) == 0,
-@@ -453,21 +471,30 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+@@ -454,21 +472,30 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
     }
  
     struct tu_u_trace_submission_data *u_trace_submission_data = NULL;
@@ -834,7 +840,7 @@ index e06cd57..dd739d7 100644
  
     if (has_trace_points) {
        tu_u_trace_submission_data_create(
-@@ -594,13 +621,18 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+@@ -619,13 +646,18 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
     u_trace_context_process(&device->trace_context, false);
  
  out:
@@ -856,7 +862,7 @@ index e06cd57..dd739d7 100644
  
  VkResult
 diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
-index 8c228e9..b37d584 100644
+index d99d55c..5635793 100644
 --- a/src/freedreno/vulkan/tu_shader.cc
 +++ b/src/freedreno/vulkan/tu_shader.cc
 @@ -2914,7 +2914,8 @@ tu_upload_variant(struct tu_cs *cs,

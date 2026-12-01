@@ -1,7 +1,8 @@
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 84c3673..fc87737 100644
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -5619,9 +5619,18 @@
+@@ -5643,9 +5643,18 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
               enum a6xx_blit_event_type blit_event_type,
               bool scissor_per_layer,
               bool align_scissor,
@@ -21,7 +22,7 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
     uint32_t clear_mask = 0;
     tu_note_gmem_side(cmd, iview, blit_event_type == BLIT_EVENT_LOAD ? 4 : 5,
                       iview->image->layout[0].tile_mode == TILE6_LINEAR, false, 0xff);
-@@ -5682,6 +5691,9 @@
+@@ -5706,6 +5715,9 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
        event_blit_run<CHIP>(cmd, cs, attachment, &blt_view, separate_stencil, true);
     }
  
@@ -31,8 +32,8 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
     tu_flush_for_access(&cmd->state.cache, TU_ACCESS_BLIT_WRITE_GMEM,
                         TU_ACCESS_NONE);
  }
-@@ -5780,6 +5792,46 @@
-           (iview->view.width % info->gmem_align_w || iview->view.height % info->gmem_align_h);
+@@ -5815,6 +5827,47 @@ tu_attachment_unpadded(struct tu_cmd_buffer *cmd, const struct tu_image_view *iv
+    return iview->view.height % info->gmem_align_h || reach > fdl_pitch(layout, level);
  }
  
 +/* The event blit can round past an imported image's edge. For a full-size
@@ -49,7 +50,8 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
 +   const struct tu_physical_device *phys_dev = cmd->device->physical_device;
 +   const struct tu_framebuffer *fb = cmd->state.framebuffer;
 +   const VkRect2D &area = cmd->state.render_areas[0];
-+   if (phys_dev->dev_id.gpu_id != 740 || cmd->state.pass->has_fdm ||
++   if (iview->image->no_linear_height4_pad || cmd->state.rp.static_sysmem ||
++       phys_dev->dev_id.gpu_id != 740 || cmd->state.pass->has_fdm ||
 +       cmd->state.pass->num_views > 1 || fb->layers != 1 ||
 +       cmd->state.per_layer_render_area ||
 +       iview->vk.format != VK_FORMAT_B8G8R8A8_UNORM ||
@@ -78,7 +80,7 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
  template <chip CHIP>
  static void
  load_3d_blit(struct tu_cmd_buffer *cmd,
-@@ -5938,28 +5990,44 @@
+@@ -5973,28 +6026,44 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
     if (cond_exec)
        tu_begin_load_store_cond_exec(cmd, cs, true);
  
@@ -133,7 +135,7 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
     }
  
     if (cond_exec)
-@@ -6422,12 +6490,16 @@
+@@ -6457,12 +6526,16 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
     bool store_common = dst->store && !resolve_d32s8_s8;
     bool store_separate_stencil = dst->store_stencil || resolve_d32s8_s8;
  
@@ -152,7 +154,7 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
  
     trace_start_gmem_store(&cmd->rp_trace, cs, cmd, dst->format, use_fast_path, unaligned);
  
-@@ -6448,7 +6520,7 @@
+@@ -6483,7 +6556,7 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
  
        if (store_common)
           tu_emit_blit<CHIP>(cmd, cs, resolve_group, dst_iview, src, clear_value,
@@ -162,13 +164,13 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
           tu_emit_blit<CHIP>(cmd, cs, resolve_group, dst_iview, src, clear_value,
                              BLIT_EVENT_STORE, per_layer_render_area, true, true);
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 5527b29..50a3715 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -1683,6 +1683,16 @@
-       tu6_emit_window_scissor<CHIP>(cs, x1, y1, x2 - 1, y2 - 1);
+@@ -1760,6 +1760,16 @@ tu6_emit_tile_select(struct tu_cmd_buffer *cmd,
     }
     tu6_emit_window_offset<CHIP>(cs, x1, y1);
-+
+ 
 +   const VkExtent2D interior = cmd->state.rp.gmem_blit_interior;
 +   if (CHIP == A7XX && interior.width) {
 +      const bool fast = MIN2(x2, fb->width) <= interior.width &&
@@ -178,10 +180,11 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +                           1u << (fast ? TU_PREDICATE_FAST_STORE :
 +                                         TU_PREDICATE_NO_FAST_STORE));
 +   }
- 
++
     unsigned slot = ffs(tile->slot_mask) - 1;
  
-@@ -6431,6 +6441,8 @@
+    if (hw_binning) {
+@@ -6982,6 +6992,8 @@ tu_render_pass_state_merge(struct tu_render_pass_state *dst,
     dst->sysmem_single_prim_mode |= src->sysmem_single_prim_mode;
     dst->draw_cs_writes_to_cond_pred |= src->draw_cs_writes_to_cond_pred;
     dst->shared_viewport |= src->shared_viewport;
@@ -191,15 +194,16 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
     dst->drawcall_bandwidth_per_sample_sum +=
        src->drawcall_bandwidth_per_sample_sum;
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index cef939a..33bb23f 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
-@@ -325,6 +325,9 @@
- 
+@@ -329,6 +329,9 @@ struct tu_render_pass_state
     /* Track whether conditional predicate for COND_REG_EXEC is changed in draw_cs */
     bool draw_cs_writes_to_cond_pred;
-+
+ 
 +   /* Aligned interior of a full-size imported GMEM attachment, or zero. */
 +   VkExtent2D gmem_blit_interior;
- 
++
     uint32_t drawcall_count;
  
+    /* The pass's heaviest fragment shader (by ir3 instruction count) and the vertices of its non-indirect draws: what the host's pass record

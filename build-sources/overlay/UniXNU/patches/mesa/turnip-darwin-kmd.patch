@@ -181,25 +181,6 @@ diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
  
     struct tu_queue *queues[TU_MAX_QUEUE_FAMILIES];
     int queue_count[TU_MAX_QUEUE_FAMILIES];
-diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
---- a/src/freedreno/vulkan/tu_cs.cc
-+++ b/src/freedreno/vulkan/tu_cs.cc
-@@ -167,9 +167,10 @@ tu_cs_add_bo(struct tu_cs *cs, uint32_t size)
-+   enum tu_bo_alloc_flags flags = (enum tu_bo_alloc_flags)(
-+      COND(!cs->writeable, TU_BO_ALLOC_GPU_READ_ONLY) | TU_BO_ALLOC_ALLOW_DUMP);
-+#ifdef TU_HAS_DARWIN
-+   flags = (enum tu_bo_alloc_flags)(flags | TU_BO_ALLOC_PREFER_CPU_MAPPED);
-+#endif
-    VkResult result =
--      tu_bo_init_new(cs->device, NULL, &new_bo, size * sizeof(uint32_t),
--                     (enum tu_bo_alloc_flags)(COND(!cs->writeable,
--                                                   TU_BO_ALLOC_GPU_READ_ONLY) |
--                                              TU_BO_ALLOC_ALLOW_DUMP),
--                     cs->name);
-+      tu_bo_init_new(cs->device, NULL, &new_bo, size * sizeof(uint32_t), flags, cs->name);
-    if (result != VK_SUCCESS) {
-       return result;
-    }
 diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
 index ab27798..9c545c6 100644
 --- a/src/freedreno/vulkan/tu_knl.cc
@@ -240,16 +221,10 @@ index ab27798..9c545c6 100644
     return VK_ERROR_INCOMPATIBLE_DRIVER;
  #endif
 diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
+index 4c2bf6a..a8ccd76 100644
 --- a/src/freedreno/vulkan/tu_knl.h
 +++ b/src/freedreno/vulkan/tu_knl.h
-@@ -29,4 +29,6 @@ enum tu_bo_alloc_flags {
-    TU_BO_ALLOC_DMABUF = 1 << 4,
-    TU_BO_ALLOC_SHAREABLE = 1 << 5,
-    TU_BO_ALLOC_IMPLICIT_SYNC = 1 << 6,
-+   /* The caller intends to map this BO immediately. */
-+   TU_BO_ALLOC_PREFER_CPU_MAPPED = 1 << 7,
- };
-@@ -58,6 +60,16 @@ struct tu_bo {
+@@ -58,6 +58,16 @@ struct tu_bo {
     int shared_fd;
  #endif
  
@@ -266,7 +241,7 @@ diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
     bool implicit_sync : 1;
     bool never_unmap : 1;
     bool cached_non_coherent : 1;
-@@ -140,6 +149,9 @@ struct tu_knl {
+@@ -140,6 +147,9 @@ struct tu_knl {
                         const char *name);
     VkResult (*bo_init_dmabuf)(struct tu_device *dev, struct tu_bo **out_bo,
                                uint64_t size, enum tu_bo_alloc_flags flags, int prime_fd);
@@ -276,7 +251,7 @@ diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
     int (*bo_export_dmabuf)(struct tu_device *dev, struct tu_bo *bo);
     VkResult (*bo_alloc_lazy)(struct tu_device *dev, struct tu_bo *bo);
     VkResult (*bo_map)(struct tu_device *dev, struct tu_bo *bo, void *placed_addr);
-@@ -221,6 +233,9 @@ tu_bo_init_dmabuf(struct tu_device *dev,
+@@ -221,6 +231,9 @@ tu_bo_init_dmabuf(struct tu_device *dev,
  int
  tu_bo_export_dmabuf(struct tu_device *dev, struct tu_bo *bo);
  
@@ -286,7 +261,7 @@ diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
  void
  tu_bo_finish(struct tu_device *dev, struct tu_bo *bo);
  
-@@ -262,6 +277,7 @@ void tu_sparse_vma_finish(struct tu_device *device,
+@@ -262,6 +275,7 @@ void tu_sparse_vma_finish(struct tu_device *device,
                            struct tu_sparse_vma *vma);
  
  VkResult tu_knl_kgsl_load(struct tu_instance *instance, int fd);
@@ -296,9 +271,10 @@ diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
  VkResult tu_knl_drm_msm_load(struct tu_instance *instance,
 diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
 new file mode 100644
+index 0000000..b03c6ee
 --- /dev/null
 +++ b/src/freedreno/vulkan/tu_knl_darwin.cc
-@@ -0,0 +1,1647 @@
+@@ -0,0 +1,1622 @@
 +/*
 + * Native Darwin kernel backend for Turnip: talks to the NativeAdreno IOKit user client (NativeAdrenoABI.h, version 1).
 + * Modelled on tu_knl_kgsl.cc (no libdrm) and tu_knl_drm_msm.cc (the client chooses GPU addresses).
@@ -384,7 +360,6 @@ new file mode 100644
 +};
 +struct darwin_bo_cache_stats {
 +   uint64_t lookups, hits, inserts, evictions, flushes, bytes_peak;
-+   uint64_t cs_mapped_hits, cs_unmapped_hits, cs_misses;
 +};
 +
 +/* The GPU address space as two red-black trees over the free holes (Mesa's rb_tree, the same algorithm as XNU's libkern/tree.h): by
@@ -402,6 +377,22 @@ new file mode 100644
 +   uint64_t used;   /* bytes handed out */
 +};
 +
++/* One allocator for the process: every device of the process maps through the one kernel connection (dw.conn), whose
++ * window of GPU addresses they share. A device of its own allocator handed out the window's first addresses again while
++ * another device's mappings lay there: the kernel refused the map, and the cleanup lost the device. A range a destroyed
++ * device never freed stays taken. */
++static struct darwin_va darwin_process_va;
++static pthread_mutex_t darwin_process_va_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static uint64_t
++darwin_va_holes(void)
++{
++   pthread_mutex_lock(&darwin_process_va_lock);
++   const uint64_t holes = darwin_process_va.holes;
++   pthread_mutex_unlock(&darwin_process_va_lock);
++   return holes;
++}
++
 +struct darwin_retire_state {
 +   pthread_mutex_t lock;
 +   struct darwin_retired_bo *entries;   /* a ring of `capacity` records, grown when full */
@@ -413,7 +404,6 @@ new file mode 100644
 +   uint64_t cache_bytes, cache_stamp, cache_cleaned_s;
 +   uint32_t pressure_seen;
 +   struct darwin_bo_cache_stats cache_stats;
-+   struct darwin_va va;
 +};
 +static struct darwin_retire_state *darwin_stats_state;   /* for tu_darwin_bo_cache_stats */
 +
@@ -433,22 +423,7 @@ new file mode 100644
 +   out[4] = retire->cache_stats.flushes;
 +   out[5] = retire->cache_bytes;
 +   out[6] = retire->cache_stats.bytes_peak;
-+   out[7] = retire->va.holes;
-+   pthread_mutex_unlock(&retire->lock);
-+}
-+
-+extern "C" __attribute__((visibility("default"))) void tu_darwin_cs_bo_stats(uint64_t out[3]);
-+extern "C" __attribute__((visibility("default"))) void
-+tu_darwin_cs_bo_stats(uint64_t out[3])
-+{
-+   struct darwin_retire_state *retire = darwin_stats_state;
-+   memset(out, 0, 3 * sizeof(uint64_t));
-+   if (!retire)
-+      return;
-+   pthread_mutex_lock(&retire->lock);
-+   out[0] = retire->cache_stats.cs_mapped_hits;
-+   out[1] = retire->cache_stats.cs_unmapped_hits;
-+   out[2] = retire->cache_stats.cs_misses;
++   out[7] = darwin_va_holes();
 +   pthread_mutex_unlock(&retire->lock);
 +}
 +
@@ -771,11 +746,11 @@ new file mode 100644
 +darwin_allocate_iova(struct tu_device *dev, uint64_t size, uint64_t client_iova,
 +                     enum tu_bo_alloc_flags flags, uint64_t *iova)
 +{
-+   struct darwin_va *va = &((struct darwin_retire_state *)dev->darwin_retire)->va;
++   struct darwin_va *va = &darwin_process_va;
 +   *iova = 0;
-+   mtx_lock(&dev->vma_mutex);
++   pthread_mutex_lock(&darwin_process_va_lock);
 +   if (!va->seeded) {
-+      /* Nothing else allocates from the heap the device made: the whole range is free. */
++      /* The first device of the process: the whole range is free. */
 +      va->seeded = true;
 +      darwin_va_add(va, dev->physical_device->va_start, dev->physical_device->va_size);
 +   }
@@ -784,7 +759,7 @@ new file mode 100644
 +         if (darwin_va_alloc_at(va, client_iova, size))
 +            *iova = client_iova;
 +         else {
-+            mtx_unlock(&dev->vma_mutex);
++            pthread_mutex_unlock(&darwin_process_va_lock);
 +            return VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
 +         }
 +      } else {
@@ -793,17 +768,17 @@ new file mode 100644
 +   } else {
 +      *iova = darwin_va_alloc(va, size, os_page_size, false);
 +   }
-+   mtx_unlock(&dev->vma_mutex);
++   pthread_mutex_unlock(&darwin_process_va_lock);
 +   return *iova ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
 +}
 +
 +static void
 +darwin_free_iova(struct tu_device *dev, uint64_t iova, uint64_t size)
 +{
-+   struct darwin_va *va = &((struct darwin_retire_state *)dev->darwin_retire)->va;
-+   mtx_lock(&dev->vma_mutex);
-+   darwin_va_free(va, iova, size);
-+   mtx_unlock(&dev->vma_mutex);
++   (void)dev;
++   pthread_mutex_lock(&darwin_process_va_lock);
++   darwin_va_free(&darwin_process_va, iova, size);
++   pthread_mutex_unlock(&darwin_process_va_lock);
 +}
 +
 +/* Hands the CPU lease, the kernel allocation and the GPU range of a BO back. VK_NOT_READY: the kernel still holds it (retry later);
@@ -854,7 +829,7 @@ new file mode 100644
 +           (unsigned long long)st->lookups, (unsigned long long)st->hits, (unsigned long long)(st->hits * 100 / st->lookups),
 +           (unsigned long long)(st->hits * 1000 / st->lookups % 10), (unsigned long long)retire->cache_count,
 +           (unsigned long long)(retire->cache_bytes >> 20), (unsigned long long)st->evictions, (unsigned long long)st->flushes,
-+           (unsigned long long)retire->va.holes);
++           (unsigned long long)darwin_va_holes());
 +}
 +
 +/* Drops the cache entry at the index for real. VK_NOT_READY keeps it. */
@@ -892,50 +867,27 @@ new file mode 100644
 +   return true;
 +}
 +
-+/* A caller that maps immediately prefers an existing CPU view. Otherwise use
-+ * the smallest compatible BO, then the most recent one of that size.
-+ * Zero-filled internal resources require a CPU view on a cache hit. */
++/* The most recently cached BO of a class (its pages are the warmest). A BO the caller needs zeroed must have a CPU view to zero it by. */
 +static bool
-+darwin_cache_get(struct darwin_retire_state *retire, uint64_t size,
-+                 enum tu_bo_alloc_flags flags, struct darwin_cached_bo *out)
++darwin_cache_get(struct darwin_retire_state *retire, uint64_t size, bool read_only, bool need_mapping, struct darwin_cached_bo *out)
 +{
-+   const bool read_only = flags & TU_BO_ALLOC_GPU_READ_ONLY;
-+   const bool need_mapping = flags & TU_BO_ALLOC_INTERNAL_RESOURCE;
-+   const bool prefer_mapped = flags & TU_BO_ALLOC_PREFER_CPU_MAPPED;
-+   struct darwin_bo_cache_stats *stats = &retire->cache_stats;
-+   ++stats->lookups;
++   ++retire->cache_stats.lookups;
 +   int best = -1;
-+   bool best_mapped = false;
 +   for (unsigned i = 0; i < retire->cache_count; ++i) {
 +      const struct darwin_cached_bo *e = &retire->cache[i];
-+      if (e->size < size || e->size - size > size / 4 ||
-+          e->read_only != read_only || (need_mapping && !e->mapping))
-+         continue;
-+
-+      const bool mapped = prefer_mapped && e->mapping;
-+      if (best < 0 || mapped > best_mapped ||
-+          (mapped == best_mapped &&
-+           (e->size < retire->cache[best].size ||
-+            (e->size == retire->cache[best].size && e->stamp > retire->cache[best].stamp)))) {
++      /* The class asked for, or a BO up to a quarter larger (the smallest such, then the most recent). */
++      if (e->size >= size && e->size - size <= size / 4 && e->read_only == read_only && (!need_mapping || e->mapping) &&
++          (best < 0 || e->size < retire->cache[best].size ||
++           (e->size == retire->cache[best].size && e->stamp > retire->cache[best].stamp)))
 +         best = (int)i;
-+         best_mapped = mapped;
-+      }
 +   }
 +   if (best >= 0) {
 +      *out = retire->cache[best];
 +      retire->cache_bytes -= out->size;
 +      retire->cache[best] = retire->cache[--retire->cache_count];
-+      ++stats->hits;
++      ++retire->cache_stats.hits;
 +   }
-+   if (prefer_mapped) {
-+      if (best_mapped)
-+         ++stats->cs_mapped_hits;
-+      else if (best >= 0)
-+         ++stats->cs_unmapped_hits;
-+      else
-+         ++stats->cs_misses;
-+   }
-+   if (!(stats->lookups & 4095))
++   if (!(retire->cache_stats.lookups & 4095))
 +      darwin_cache_log(retire);
 +   return best >= 0;
 +}
@@ -1107,7 +1059,7 @@ new file mode 100644
 +   if (cacheable) {
 +      struct darwin_cached_bo hit;
 +      pthread_mutex_lock(&retire->lock);
-+      reused = darwin_cache_get(retire, alloc_size, flags, &hit);
++      reused = darwin_cache_get(retire, alloc_size, read_only, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), &hit);
 +      pthread_mutex_unlock(&retire->lock);
 +      if (reused) {
 +         handle = hit.handle;
@@ -1574,9 +1526,10 @@ new file mode 100644
 +      for (;;) {
 +         for (uint32_t i = 0; i < wait_count; i++) {
 +            struct vk_darwin_sync *s = container_of(waits[i].sync, struct vk_darwin_sync, vk);
-+            VkResult result = darwin_sync_wait(device, s, 0);
-+            if (result != VK_TIMEOUT)
-+               return result;
++            if (darwin_sync_wait(device, s, 0) == VK_SUCCESS ||
++                (s->state == DARWIN_SYNC_FENCE &&
++                 dw_wait_fence_locked_free(device, s->fence, 0) == VK_SUCCESS))
++               return VK_SUCCESS;
 +         }
 +         if (abs_timeout_ns != UINT64_MAX && os_time_get_nano() >= abs_timeout_ns)
 +            return VK_TIMEOUT;
@@ -1755,8 +1708,6 @@ new file mode 100644
 +      if (retire->cache_stats.lookups)
 +         darwin_cache_log(retire);
 +      darwin_stats_state = NULL;
-+      rb_tree_foreach_safe(struct darwin_va_hole, hole, &retire->va.address, by_address)
-+         free(hole);
 +      pthread_mutex_destroy(&retire->lock);
 +      free(retire->entries);
 +      free(retire->cache);

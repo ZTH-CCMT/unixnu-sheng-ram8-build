@@ -133,10 +133,15 @@ public:
     bool restorePending() const {return restore_wptr_;}
     // GX must be held active by the caller. Diagnostic reads never poison the ring.
     uint32_t readHardwarePointers(uint32_t &rptr,uint32_t &wptr) const;
+    /* Clears a deferred WPTR restore once writePreemptWptr() handed next_ to a triggered switch. */
+    void clearRestoreWptr() {restore_wptr_=false;}
     void setCurrent(bool current) {current_=current;}
     bool current() const {return current_;}
     /* Publishes the pending write pointer after switching into this ring. */
     IOReturn restoreWptr();
+    /* Wakes an idle SQE parked at RPTR == WPTR == hw_wptr with STOP armed: flushes deferred words when next_ != hw_wptr,
+     * or appends a bare 5-dword CP_CONTEXT_SWITCH_YIELD and advances CP_RB_WPTR when next_ == hw_wptr. */
+    IOReturn nudgePreemptYield(uint32_t hw_wptr);
     /* Fills this ring's preemption record (msm's a6xx_preempt_record): its base, its read-pointer shadow, its BV shadow, its CP_RB_CNTL
      * and the write pointer the CP resumes at. */
     IOReturn writePreemptRecord(uint8_t *record) const;
@@ -196,6 +201,10 @@ public:
     /* a6xx_progress's CP state: IB1 base (lo, hi), IB2 base (lo, hi), IB1 remaining and IB2 remaining dwords, each remaining count plus
      * what the ROQ fetched but the SQE has not consumed (CP_ROQ_AVAIL_IB1/IB2 bits 31:16). */
     IOReturn progressState(uint32_t out[6]);
+    /* The same for the BV thread (the visibility pass of concurrent binning, which a6xx_progress does not read): CP_BV_RB_RPTR,
+     * CP_BV_IB1_BASE low, CP_BV_IB2_BASE low, and the IB1 and IB2 dwords left, each plus what the BV ROQ fetched but has not consumed
+     * (CP_BV_ROQ_AVAIL_IB1/IB2 bits 31:16). While BR waits for BV (CP_BV_BR_COUNT_OPS, a wait on a BV timestamp) only these move. */
+    IOReturn bvProgressState(uint32_t out[5]);
     /* a6xx_bus_clear_pending_transactions(gx_off): with gx_off the GX side of GBIF first (RBBM_GBIF_HALT), then new client requests and
      * all AXI requests. On success, GBIF is released and the board reset releases the optional GX halt. On failure this
      * clears each attempted halt. If a release write fails, the ring is poisoned. */

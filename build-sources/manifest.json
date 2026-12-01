@@ -8,12 +8,12 @@
     "device/drivers/ShengNovatekTouch": "3b44b1b7603eaadae942ea44ddc51bdcc48ad060",
     "device/drivers/ShengHidInput": "114061452959a547aaa08f9ca5aa54033394ca2f",
     "device/drivers/ShengUfs": "57f031c99d7f69ffa611626bebaeab0731e93254",
-    "UniXNU/drivers/Adreno740": "a7c83cf7653f40aabe26f58b32b7e7218ebebd0f",
+    "UniXNU/drivers/Adreno740": "18384cb4f5ed73538c05c16ee5e66b8015f39028",
     "UniXNU/drivers/RamBlock": "737f6dae119ef11990e77dc06bcead945098865e",
     "UniXNU/kits/XnuPrelink": "8f4f3866545727e2dc3d2c8cb60f8a87a9539c12",
     "UniXNU/drivers/ArmCpu": "d90e457b8392623853ec85c860feef546c767621",
-    "UniXNU/drivers/GopFramebuffer": "b0d812d578efa2acb005b66f73168891719af09a",
-    "UniXNU/drivers/AdrenoMetal": "ed8386e6b2966bc5535921d15bf5eeeb63f8ad46"
+    "UniXNU/drivers/GopFramebuffer": "96c183498769aadd9af774ee71588570afb9b5e3",
+    "UniXNU/drivers/AdrenoMetal": "a4f768f65f08cd7c1b1e33588a1d600774641049"
   },
   "data": {
     "path": "data/data.dbr",
@@ -27,38 +27,38 @@
     "UniXNU/drivers/Adreno740/NativeAdrenoPreempt.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoPreempt.cpp",
-      "before_sha256": "62b5bc2078be1b57eccaaf709ed7d66e215c119b98470bb38ae8bd18644ca58a",
-      "sha256": "d37b004ac2f0a39d371d16608f11303ff507fe80ee8466a240d79f4419ee46e3"
+      "before_sha256": "431a7f8c33ae2786c36f46c0acad8341d794c8f2a3795fa5fcc31e4a1e6f79cc",
+      "sha256": "99ec8c49c4a16666118eaeb38164c9a28d63592888600aa4061bc0523063b5e4"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoPreempt.h": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoPreempt.h",
-      "before_sha256": "33b1804ba28d36d5a8aa3c67ec6476f737803e1864c049804bb6fcd3512d91b6",
-      "sha256": "8514e14b0624506bab8dab7272c0addc0e4bb706cbf0172204624646df67d561"
+      "before_sha256": "95466ac190645cf62fa75f1c2b53106640f3b175cacfceb4e4004d85cf8be6fc",
+      "sha256": "589080968174b91ffaa11f4c9927548e48adecc350848655abbc684579ea5684"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoPublish.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoPublish.cpp",
-      "before_sha256": "ffb7601c5c16a44d2dd4e79bfc22024c985ef60680650c42c899c637ec707a48",
-      "sha256": "d27aeb0cd781882203e7698712ba749c5592a5a8e48f90aca37f08e50fc529a9"
+      "before_sha256": "7b44225444ce1741db5a3992037867d6c7016a5522a6621fc131dcd6fe4f000f",
+      "sha256": "5e3f41dafc1cc70ee6dce461a9e527e12454c5edb98aeaf125a1a38f98a2d9d7"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoSubmit.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoSubmit.cpp",
-      "before_sha256": "6343e5fc8fbf8c1d8d1c053b07744372a452021018283da0db9f74ddf566461e",
-      "sha256": "efc85c383df30616abcc0f97daeef36f20c2d561e54b0b53337d364de420ad63"
+      "before_sha256": "7af98e154cd6f7692a02d0165d8e09d28e8c7e451bd942408fa639f722c3562e",
+      "sha256": "bac2e450256ab4f17f650c251b98bc5f7594798d0d8b59772f9b09936c31d319"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoSubmit.h": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoSubmit.h",
-      "before_sha256": "493d849685162d4efa3cd7fe0c0963685e50b11266673f2e56268d984aa4f9bb",
-      "sha256": "8df18a0292ff606c1981fd99fd15686f2701541a37ccc864757c814b6b9b0c81"
+      "before_sha256": "a50929c77a9c7fd507572eae7897b16dd69c56eac82eed9e88c419edc3ba4404",
+      "sha256": "e93df00700431787c198f7ee671e9e8395e220355bf2c1c838264031afb7922c"
     },
     "UniXNU/drivers/Adreno740/tests/XnuMemoryFixture.h": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "tests/XnuMemoryFixture.h",
-      "before_sha256": "18f716267f696945de407b2927897b572b21f7bb4a6e91df8a63ee857d91a7f0",
-      "sha256": "9f9e7162e589fc8b32976847be29c14de9348223682b77623acd7438c891561f"
+      "before_sha256": "2cc41ce4117c1ba315eb9c227980ff32d144bd7262b6c6ab15e51fe6b4536c58",
+      "sha256": "094d1fa093087451ad5872095c1cf06c0d87abc6d7d370ad9305e0f076fc473c"
     },
     "UniXNU/drivers/Adreno740/tests/test_preempt.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
@@ -69,8 +69,8 @@
     "UniXNU/drivers/Adreno740/tests/test_submit.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "tests/test_submit.cpp",
-      "before_sha256": "ea56b6eb4d9cf9936f472ed5bf622d7e9fe74773f2b11a78beb0ba1d7601a4fa",
-      "sha256": "953b9073d9c1a2009e6d264efd358e92643547bbd1e0f6c8094881452516a81b"
+      "before_sha256": "6649244a5cf0f7f367b5a0a50f83689b04edbc6ae3d47fc7362807426a63252d",
+      "sha256": "14dc92a8580c0b8a31fb849bd4a1be0c7885f20dba52c56c1d4028a0936fcca5"
     },
     "UniXNU/drivers/ArmCpu/ArmCpu.cpp": {
       "repository": "UniXNU/drivers/ArmCpu",
@@ -81,14 +81,14 @@
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
-      "before_sha256": "465f5ebfe1df7228c66ecebd2b17a9971a7af64882efd132a907b1b0abacb78a",
-      "sha256": "4c7266c456a535c510411a552f89fab9b7a169d057e90c29db0bf65aec8e773c"
+      "before_sha256": "6fce6b0f3e1a6d0dab7422d5d7b0172a78e1ac65226fab1f22f7cd49e33b0016",
+      "sha256": "c7cdcf670800be33c7cb304fa6edfe9c277d86c3e6fa4a2e3cce9743baf19f63"
     },
     "UniXNU/drivers/GopFramebuffer/Test/check-fence-wait.py": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "Test/check-fence-wait.py",
       "before_sha256": "7815e789ac9f7a6d250fe3e5334b70ad0b879794442d96691593102ef8bdb792",
-      "sha256": "41cc7a44c33caf081a060689356fd9161571f963fd9ffbbe9fe5f68ad9e8965f"
+      "sha256": "e96bed8801873cc054a9ec0c17c2fd96ba493aa9310c0d52592f7c2d1ea6e9fd"
     },
     "UniXNU/drivers/RamBlock/NativeRamBlock.cpp": {
       "repository": "UniXNU/drivers/RamBlock",
@@ -112,7 +112,7 @@
       "repository": "UniXNU",
       "path": "patches/mesa/turnip-darwin-kmd.patch",
       "before_sha256": "da264be322fd914ead493fd24f056213d368c49ff800b79d980e68bc686971c6",
-      "sha256": "5edb8ad87a35406ba5daed96a165e41766cc4890beeb1ad4f2e962a66032d19b"
+      "sha256": "300a6be0b076c10e15c701a7d5c5f89f89fbe0bab44837329ed35474bf173861"
     },
     "UniXNU/patches/xnu-12377/native-4k-bootstrap-capacity.patch": {
       "repository": "UniXNU",
@@ -130,7 +130,7 @@
       "repository": "device",
       "path": "board.toml",
       "before_sha256": "88b824800753cc7e79ae9dcd4ea4c92f351228126a3147dfc0ee81de0382e8b2",
-      "sha256": "5b4a1e5651bc8d3bae4eb16028df8677c9ebb5b73c586280cd79a1d3a699c34e"
+      "sha256": "36905742286a8d7c26dd9071a9be4c82e294d13e46ff3e88843d45b7bf10922e"
     },
     "device/drivers/ShengHidInput/NativeHidInput.cpp": {
       "repository": "device/drivers/ShengHidInput",
@@ -274,7 +274,7 @@
       "repository": "device",
       "path": "scripts/build-gop-legacy-display-27.py",
       "before_sha256": "8d2d30b863e53833c55b7d8992e6806df2a2079ecf5893e259a2eb752f0e1fed",
-      "sha256": "fa0e73d6ecc15f1493cee314cbefab9c960bf6ed940d30b4b000ec41b9714c02"
+      "sha256": "5d9388bedfcf9dbd774bd4c32699444b02fbb3f18c72437809aef124bf71d09a"
     },
     "device/scripts/build-gop-legacy-display.py": {
       "repository": "device",
@@ -291,20 +291,20 @@
     "UniXNU/drivers/Adreno740/README.md": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "README.md",
-      "before_sha256": "49d084dff45013dc1a50bfd22314e14da8345de8c12f548d2fa55597ac98d6c4",
-      "sha256": "86b2e28c204ed96b9b82cd280131fe4163e5e047e9352bc9e70f6bfe6f5cc660"
+      "before_sha256": "9a035762b5b5b10399bfdb3a1713acef403bdb288372c362c4d70e57675fffc5",
+      "sha256": "ffebd5a2d11a539de09e638165fa1a4d3f9a153a314127dc5dd59754834f672a"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoRing.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoRing.cpp",
-      "before_sha256": "436a5f46dc3c6d20dd3d94058c16f83e19bc5c81cbf5c131b90678ebc54a728e",
-      "sha256": "630ce1faecda0c6138b5fef9089bcf6d29f4a5b9579daf149e189965d05b2997"
+      "before_sha256": "451c9e9d7724402492f5d1478f459f28753b8f2c7326143d44c0442d5e9d4e32",
+      "sha256": "1b5f9f60af7821f2e57401256615216e71294068500c4ae7e4e0ce777fa2aa67"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoRing.h": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoRing.h",
-      "before_sha256": "37e75406bb33c5b93b6eab298267249c1355b9668dd4ba45d47d6194157b9d4b",
-      "sha256": "1a1f63a8b3204af424012b10426cb08475489502eee1dab3980e05206f4c2653"
+      "before_sha256": "8b0804c46ce6010663b249d25948a88250d402735745e771be0b487cddfeb73c",
+      "sha256": "64e3d91b0a2991966e73794660543a49ff33cc40d73dab9f4eacf1d024bd98d2"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoSqeSnapshot.h": {
       "repository": "UniXNU/drivers/Adreno740",
@@ -328,7 +328,7 @@
       "repository": "device",
       "path": "package/GpuPowerProbe.cpp",
       "before_sha256": "8885cc1daec1b7c76ae7d98c96e83e7ee882795a2e511e4748eb9f5725efa387",
-      "sha256": "512b781ce33c70b20f19e8581187f1d16cf96b9695b9cc71d220071217c53e90"
+      "sha256": "0c52b0961bc261934d8335af1c00819609a1ce0084a3e827805a3e4349e67f8d"
     },
     "device/package/GpuSqeCapture.h": {
       "repository": "device",
@@ -387,26 +387,26 @@
     "UniXNU/drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm": {
       "repository": "UniXNU/drivers/AdrenoMetal",
       "path": "NativeAdrenoMetalPlugin.mm",
-      "before_sha256": "ade7f1657e5979699609d858fd2201df675f4d9fefe40cdf54f312ee1d8f6a0e",
-      "sha256": "1104290006812b22d8a34a595ee8d54e1d5641c10aaac6a654cf296209067c63"
+      "before_sha256": "b47a2d84927d33ba373ab607c11d96dbdfaa29e5dda7cd5ce54e46afe6170cd4",
+      "sha256": "a87442e61ca2f08a657f7dae1c4819e3750a0c9b72697c04618a9f3e23a1e3ea"
     },
     "UniXNU/drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm": {
       "repository": "UniXNU/drivers/AdrenoMetal",
       "path": "NativeBridgeMetalFrontend.mm",
-      "before_sha256": "39cb6dd476349dc98423a4c7b9339f6c8a2492fd2d5817e729ae55be0bd65236",
-      "sha256": "47b351605175c1deb0ca0e18e228c1a68ff04cbbeac7e5d471a80b4e9aea3de6"
+      "before_sha256": "2184530dbcf9f869fcdef5998492d56f12480e1030822fd492784ac5844c9014",
+      "sha256": "0f9d8abde22b2ed856a762ffe20f0c7e0354ee4d8c7f157ba0c9474f4c9ad005"
     },
     "UniXNU/drivers/AdrenoMetal/PrimeShaders.h": {
       "repository": "UniXNU/drivers/AdrenoMetal",
       "path": "PrimeShaders.h",
-      "before_sha256": "d1d1cb456e7d87214179de77d4f86e573a553ebeb091761e7ec5590695c6e089",
-      "sha256": "93c5126aa68878a74a20bb2e9ee5690fb09f0161354650a76f099c5b4b2f34ae"
+      "before_sha256": "8b2d35aa732d723097424fc5afab109a3cdf09d7c8b896ab852e0a54c47f85b4",
+      "sha256": "e5ebbe713dfaf7412b90d8e405a04dfa9b87c9fe4e6a18d5126dc83701013ce4"
     },
     "UniXNU/drivers/AdrenoMetal/README.md": {
       "repository": "UniXNU/drivers/AdrenoMetal",
       "path": "README.md",
-      "before_sha256": "9772ebb342b94afce6f4509e447f06142ffaca4108b7026d15e8c016d9695920",
-      "sha256": "ec4ede573382769cd6f9472a79ea6c5db42e9be6828b1dc524a0265e0711128b"
+      "before_sha256": "8b1107e3983e952d148e683b496b1a7334f2899096f741dd49609797dfc73db9",
+      "sha256": "20df80a8a53a52cac5bd6ed47464cd59e6eb27b287bb7ce85c055c4c4be6b8a9"
     },
     "UniXNU/scripts/rust-pac-rewrite.py": {
       "repository": "UniXNU",
@@ -417,8 +417,8 @@
     "UniXNU/drivers/AdrenoMetal/bridge/RustPacBoundary.c": {
       "repository": "UniXNU/drivers/AdrenoMetal",
       "path": "bridge/RustPacBoundary.c",
-      "before_sha256": "d8d77df2637460754254901a8a93fb8fe55e865b746621d8b7c262d8c46166a4",
-      "sha256": "aefe2e5d4d4dce572a2927f685ad23516598be2dc560a81a5b74a7b7558706eb"
+      "before_sha256": "537f5d232e2bfdd3123f047fec148090e53e70d47d1a574ebbc061ec05d88fdb",
+      "sha256": "02e5b1a3963c819dff3b69cdcc1d3366a6382547153d7e9e44c562d9fbb10a96"
     },
     "UniXNU/patches/xnu-12377/native-union-lower-directory.patch": {
       "repository": "UniXNU",
@@ -430,37 +430,37 @@
       "repository": "UniXNU",
       "path": "scripts/data/adreno-compiler-inputs.json",
       "before_sha256": "add783c19b56cf439470d84640ddc4c14ef8336b12e89c519d6cbc43d53869bb",
-      "sha256": "9955619de1d3217c5823b28e02659c63c9b8fda135c97f437ea4f79fd431701a"
+      "sha256": "628265c4bfd4b7e5516c83fdcd54cc22c0eb59e0e89db6893771d68673e0f948"
     },
     "UniXNU/patches/mesa/turnip-gmem-interior-blit.patch": {
       "repository": "UniXNU",
       "path": "patches/mesa/turnip-gmem-interior-blit.patch",
       "before_sha256": null,
-      "sha256": "7c4d003e19ff4f7e2f5439f4c289e7ad99608a5627fca31a08fce105df33ad12"
+      "sha256": "b76193053d8f119b7511fe89cd1c3bacfef8f89b31d8bebf164a69ae9c478294"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoMemory.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoMemory.cpp",
-      "before_sha256": "96c6e26d38f965f501cc09c80de98c4322313801cd2acdc38969e1c227ad19ff",
-      "sha256": "1236fe05beda91c6662e92900b225ecc5d6f04112694faa3debae36178a26218"
+      "before_sha256": "995bdbf3a773c7a307ab473e6cd859ab9f72a617356177cdcce56230a1983e86",
+      "sha256": "a5c9a5bed36b4823461d6250776ce3c8780e68e2be585d440ba761ca6d830475"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoMemory.h": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoMemory.h",
-      "before_sha256": "6232aa7a2450474f257dc995ac32ab54841cfa9290f4ce0b01ac2d139d1ed82c",
-      "sha256": "beaa1f534468a5f3a8ec2cf748360f146286f4b7c1a2bd651e1314bfd609618e"
+      "before_sha256": "2d754e73dc2e4d78db05f1f43493b3ac0883cc54d784c2d448ed6574141ab37f",
+      "sha256": "781765521f4a5dad8169852d0c03a464db833ce3c902cafc82136d3f420d6be6"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoVm.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoVm.cpp",
-      "before_sha256": "2165865a5543735c6e19174bb9606e0fb08a2dc3cf743aae2f295c96d41ca338",
-      "sha256": "7c4b63a9bec9b0000bde165d86d8e0a9c516e5148fb72bf325a390ff830f7f58"
+      "before_sha256": "09d3af8917574cc5d0b0b901a7d53ea0a61b5fabce46c9181ff0ad435c9049ea",
+      "sha256": "f8e1aaf0fa6cf176c36fc33401ccb4b7262e9a9d81849f778af92edadf590a7b"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoVm.h": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoVm.h",
-      "before_sha256": "78e92782484f940d02338c642825f5215d336793ae2f84b85bb628fb3f9c03f4",
-      "sha256": "a871737e0b49dd4988c2e6a6024823c7e91c76df5e87e5b9a99ff955907a4ce9"
+      "before_sha256": "162a9ab0a330592f915418f5416aa1808ae29caa525459e619252e3b802c96df",
+      "sha256": "c231bc40c66abeffe4f1d600af0800f6f1e17e52e21d2464c09558d5675797df"
     },
     "device/package/BootLatencyTrace.c": {
       "repository": "device",
@@ -519,8 +519,8 @@
     "UniXNU/drivers/Adreno740/tests/test_memory.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "tests/test_memory.cpp",
-      "before_sha256": "a665d72ceb58e44a5df051425b2ccc7f54a448a3d46c2ed72101af23255a15f9",
-      "sha256": "e05e1151e373e08657de1a9c0c3932492b0f2146c89202000fe4d978d01954ba"
+      "before_sha256": "3a6a4c22230232b5532fbb65522408115a3c6274fd6370b3ace3b0cf358dba08",
+      "sha256": "3940cf0f48ef82c4dde6460a5b143c140c75a7d31d4bba8da442d36d168041c2"
     },
     "device/package/BootDiagExport.c": {
       "repository": "device",
@@ -555,14 +555,14 @@
     "UniXNU/drivers/Adreno740/NativeAdrenoUserClient.h": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoUserClient.h",
-      "before_sha256": "d0f3bc1ff3e79d0e9c368231072371c63352f4a5e8e0362eef8f58b573620260",
-      "sha256": "f41df7f9df16c20a3e45f9e8ef393f11ff4edb34a557759335618b36a1fa6564"
+      "before_sha256": "9c18d372d6c56811ea5c38d9f15c612b69f549ac8a80d4163950fd35c55e8055",
+      "sha256": "0c456d96edb1eba998daa4ef8eb7d527534d26f314c6e2b6ec93a4bb1748aa45"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoUserClient.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoUserClient.cpp",
-      "before_sha256": "e5ebfed24a9c1b4840706e4a74c428f5437ac28daaf957624fb246cd325a7dd4",
-      "sha256": "7f53aca436a839f150c23d37460f95eadc6b7d0af9aed6fe86007610ddeffe48"
+      "before_sha256": "a6134eecd4c0285e1d0a15a0a96878486067a5a5446c10505b4d0de2d8006951",
+      "sha256": "a3c0717718cc1bb04acd098a4361eeb497332944ee6ff6e6be9cdbac692ab071"
     },
     "UniXNU/scripts/build-sheng-source-storage.py": {
       "repository": "UniXNU",
@@ -580,7 +580,7 @@
       "repository": "UniXNU",
       "path": "patches/mesa/turnip-command-stream-status.patch",
       "before_sha256": null,
-      "sha256": "8e85e2d4d0e37848029273347507e6e0faa0285fda4e2ac0d167f80f304fa308"
+      "sha256": "eb5cd9cd59bba8d02db06c24e6e22b2d99cd8e621a0d42eb936aca3b6a4d676e"
     },
     "device/patches/xnu-12377/sheng-audio-single-copy.patch": {
       "repository": "device",
@@ -593,6 +593,264 @@
       "path": "package/AppleARMBacklight.cpp",
       "before_sha256": "6036394e5e8fb6fbe9bf8c365834626f97d99c249ae1b87fb6db7fabaa8d1ebb",
       "sha256": "18e65b6980c40c13179455880d67145bb4721277812ac5285f283f425674a5cf"
+    },
+    "UniXNU/components.toml": {
+      "repository": "UniXNU",
+      "path": "components.toml",
+      "before_sha256": "af721e73ce1923675675e98579514e3f0f1593a4c0192e17bb364d701a0131a8",
+      "sha256": "9df76bb902c6f26809d180395359c8af0dc7b376e28aad1e63dcb345ec77ae9c"
+    },
+    "UniXNU/drivers/Adreno740/tests/test_userclient.cpp": {
+      "repository": "UniXNU/drivers/Adreno740",
+      "path": "tests/test_userclient.cpp",
+      "before_sha256": "fff0061aa4f9bf8c8d95dbe7188b5b8e279c2d9b8af7e1248e894e75fd3d7a2e",
+      "sha256": "6859162ffcf567c34be0d39850c2efc253635786fc89c0beaac5f78815a0dd7f"
+    },
+    "UniXNU/drivers/AdrenoMetal/ShaderCache/ShaderCacheWorker.mm": {
+      "repository": "UniXNU/drivers/AdrenoMetal",
+      "path": "ShaderCache/ShaderCacheWorker.mm",
+      "before_sha256": "c45dce3131061d26afdf58ef409a27bf8ca33e223bcd4cb59784fcbe15e14fdc",
+      "sha256": "ce7d7a7ed677d5e631cab88a9c0ccae9a75a94a865db1de89213e40571c49a38"
+    },
+    "UniXNU/drivers/GopFramebuffer/.gitignore": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": ".gitignore",
+      "before_sha256": null,
+      "sha256": "91e7cd08eba7e0b0f9522c37f14a489d9e7729b846aaaedeb498428914c3c6ab"
+    },
+    "UniXNU/drivers/GopFramebuffer/NativeGOPWire.h": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "NativeGOPWire.h",
+      "before_sha256": "6e28d74dbf9c4a3df7fcf497e308830b45a7e7fa5d316be13e8af35324d3d3ec",
+      "sha256": "28b75e2185cafd0a4fde959224705be4b5bb6322fb822ea39912ff8aa14a63bb"
+    },
+    "UniXNU/drivers/GopFramebuffer/NativeGpuTrace.h": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "NativeGpuTrace.h",
+      "before_sha256": "7636d053085adfdc8e15a69241f6f6a3399af2802c4fd93d05eb2a01275d1e65",
+      "sha256": "8bf535f2205acfcadba288a3cd7933d876e6c32aca093f86a17921634b3e25c8"
+    },
+    "UniXNU/drivers/GopFramebuffer/NativeHalfCodes.h": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "NativeHalfCodes.h",
+      "before_sha256": "a7271b437deb79b1c5e2fc59e6d06a70ba07edca7155ba408222de978c48dcef",
+      "sha256": "ebefe3c5345836d1337d93c3dde89440b33bffafca1e8e94e0d58d723744d870"
+    },
+    "UniXNU/drivers/GopFramebuffer/NativeLatchSchedule.h": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "NativeLatchSchedule.h",
+      "before_sha256": "e3a96f497a6c23847efb9a7290dd80bb0499d8c662d02eaa12e83aaf99a0a4fb",
+      "sha256": "2044df72c6ec75d86bd8dc77cc776f90c1fa45c983061a999d8bf5428da465e6"
+    },
+    "UniXNU/drivers/GopFramebuffer/NativeLegacyRequest.h": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "NativeLegacyRequest.h",
+      "before_sha256": "81e89e1f40f2f1d0919567f53bc0564c650488843082693d00b9ea256cafae21",
+      "sha256": "211110f738ad6e9a40c152c34d6d3bddc5ba00a4b55add4d22ab12f4197025a2"
+    },
+    "UniXNU/drivers/GopFramebuffer/NativeScanReturn.h": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "NativeScanReturn.h",
+      "before_sha256": "72a9259862c17df5c82da70bb2da8db149c04538bdb3a27f10b491a7f590b280",
+      "sha256": "c7359c3dda9654ff5b5e3207699e1a4f68e88d8c8410f1789dcc9fdd3738b6e8"
+    },
+    "UniXNU/drivers/GopFramebuffer/NativeSnapshotPin.h": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "NativeSnapshotPin.h",
+      "before_sha256": "a0c682bd851a61a3878906c6e23053961b7ba24e99d082e8dd9179602bf5c1f2",
+      "sha256": "078cd439cba69f0cdb988d55579646be9bf55fbe8bd5e2c9ed43dd17c57b332a"
+    },
+    "UniXNU/drivers/GopFramebuffer/NativeTimedPresent.h": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "NativeTimedPresent.h",
+      "before_sha256": "eccd5600dbf786071ea4282fdcc9f33edb23b2442051837f28fc1362afbb5eec",
+      "sha256": "3dfdcdf2f2ba3e4fb47bbf11bf110f3965af309f67ab7ad60282aadab75446ef"
+    },
+    "UniXNU/drivers/GopFramebuffer/Test/check-integration-safety.py": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "Test/check-integration-safety.py",
+      "before_sha256": null,
+      "sha256": "a0292564324ddfa231c94ed4dd90e57b0a45d3b0146589cd2780d125d1bffda9"
+    },
+    "UniXNU/drivers/GopFramebuffer/Test/test_direct_pipeline_fsm.cpp": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "Test/test_direct_pipeline_fsm.cpp",
+      "before_sha256": "b5745e715c26afc8b0b992f1ba4f7e88d422b38a9bbc38121793a8c43e8f755b",
+      "sha256": "4fb48a3d8ab115745a2f90fdfaec3d5422ae02cd110abff8bb6454982ada033d"
+    },
+    "UniXNU/drivers/GopFramebuffer/Test/test_frame_lag_and_timed_present.cpp": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "Test/test_frame_lag_and_timed_present.cpp",
+      "before_sha256": "e41a2277c68e230587058ae1893a66280663df5383d8fd1d4f58d870cf0fcf42",
+      "sha256": "cb62c15121f3998ab506ec88134043080ae2fd3a509092af80db6a559cd2dcdf"
+    },
+    "UniXNU/drivers/GopFramebuffer/Test/test_latch_2stage.cpp": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "Test/test_latch_2stage.cpp",
+      "before_sha256": "a7d1b48f19f3136adb6c845f91c05cc1f4a268a4d17dd8a16137df4bab080f0d",
+      "sha256": "0d3e795d9a3fa4b87f858117ff57a072a0bfb6875505d211ccecd0a5eeb3b52d"
+    },
+    "UniXNU/drivers/GopFramebuffer/Test/test_scan_return.cpp": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "Test/test_scan_return.cpp",
+      "before_sha256": "7472b5264b5a835a740c2c5f09b51630f4640cf3c61ebaff8f8a7431017b5844",
+      "sha256": "766f13ee1b5aa26224c55cbcfd8081fec6f2ffbec0decd1f40dd9de0b0aa5003"
+    },
+    "UniXNU/drivers/GopFramebuffer/Test/test_snapshot_pin.cpp": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "Test/test_snapshot_pin.cpp",
+      "before_sha256": "07d083eac22f4eecd5066d9900601b44875e159d84847345d5a318198324d1d4",
+      "sha256": "ddb147263533ab609773efe6c0cc2585066e70d8431f7e57f7834b1bde892c38"
+    },
+    "UniXNU/patches/mesa/ir3-fragment-consts-leave-pipeline-space.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/ir3-fragment-consts-leave-pipeline-space.patch",
+      "before_sha256": null,
+      "sha256": "da2562e395fc3701e0c3d40089e8bdd02862b9fa50e6453af817e9b01de81561"
+    },
+    "UniXNU/patches/mesa/mesa-darwin-os-misc-sysctl.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/mesa-darwin-os-misc-sysctl.patch",
+      "before_sha256": null,
+      "sha256": "881ed8fa5a42ebf87ee1be3283042f6c8236ab73c2b02e1f8d57245d92007e6d"
+    },
+    "UniXNU/patches/mesa/turnip-darwin-bo-cache-trim.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-darwin-bo-cache-trim.patch",
+      "before_sha256": null,
+      "sha256": "1fbf3c8eb833eea937b344f915494a87173254136e71d4948bc7e4d484862a30"
+    },
+    "UniXNU/patches/mesa/turnip-darwin-bo-finish-clears-under-lock.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-darwin-bo-finish-clears-under-lock.patch",
+      "before_sha256": null,
+      "sha256": "76fc6000bc62f278d321fa98dfbbbd3139e5018bb7b6e282a0958182d2f7b3d8"
+    },
+    "UniXNU/patches/mesa/turnip-darwin-keep-device-after-restart.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-darwin-keep-device-after-restart.patch",
+      "before_sha256": null,
+      "sha256": "55824a09087c6efd9eef9d4f505f2edf80441c000f721c7ac31a1b4d68794d65"
+    },
+    "UniXNU/patches/mesa/turnip-darwin-runtime-capabilities.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-darwin-runtime-capabilities.patch",
+      "before_sha256": null,
+      "sha256": "01ced04c77815b9afac5ccbb0ab33d8f8ed26e5ae65b87948fe64a47d981ff6e"
+    },
+    "UniXNU/patches/mesa/turnip-darwin-submit-cuts.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-darwin-submit-cuts.patch",
+      "before_sha256": null,
+      "sha256": "d8df7d7bd35ded5612e83ded065f0aaba70f1466cfcd9f5bcebeb4aeedbfea33"
+    },
+    "UniXNU/patches/mesa/turnip-darwin-sweep-retired-on-cache-miss.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-darwin-sweep-retired-on-cache-miss.patch",
+      "before_sha256": null,
+      "sha256": "acf17b799ee6954609d370a4a79a9758d82d331ecb1e10704ac658ed4d1c0872"
+    },
+    "UniXNU/patches/mesa/turnip-darwin-timeline-wait-many.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-darwin-timeline-wait-many.patch",
+      "before_sha256": null,
+      "sha256": "428205668f38ba6c43f0d37216e65c470207f2f58c9dbc36f1caded12042301c"
+    },
+    "UniXNU/patches/mesa/turnip-local-mapped-bo-and-wait-error.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-local-mapped-bo-and-wait-error.patch",
+      "before_sha256": null,
+      "sha256": "b856323965a287c543cc2e1006db02eca81f3923e6e5d717ce87dc525420d23c"
+    },
+    "UniXNU/patches/mesa/turnip-m47-sysmem-and-dontcare-fastpath.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-m47-sysmem-and-dontcare-fastpath.patch",
+      "before_sha256": null,
+      "sha256": "378a23b5bd4ceba9d8479f51afca5c8878c6144431814144df84018476ed1f72"
+    },
+    "UniXNU/patches/mesa/turnip-m48-impw-seed-skip-and-surface-gen.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-m48-impw-seed-skip-and-surface-gen.patch",
+      "before_sha256": null,
+      "sha256": "0ff70f4b88bbe5d3f42a24f73e65b6c1e86a25a56eb376442b68fc0ea2696ac4"
+    },
+    "UniXNU/patches/mesa/turnip-m49-r21-and-abi-fixes.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-m49-r21-and-abi-fixes.patch",
+      "before_sha256": null,
+      "sha256": "cbef5cae9fb2b0d5a51982e5a0661e3b90488c0be9a72af697fc212c711c400b"
+    },
+    "UniXNU/patches/mesa/turnip-obs3-submit-manifest.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-obs3-submit-manifest.patch",
+      "before_sha256": null,
+      "sha256": "a58d9cccb8ffa09aea6725117a90b92ff7dfea46dedf5599e0ddfd3811354c2a"
+    },
+    "UniXNU/patches/mesa/turnip-opt-b1-dynamic-feedback-rp-reset.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-opt-b1-dynamic-feedback-rp-reset.patch",
+      "before_sha256": null,
+      "sha256": "8a70ad96a60dd0b904488efbaec9b4c31913509b8c8415144cf010f09900b8bf"
+    },
+    "UniXNU/patches/mesa/turnip-opt-c-explicit-linear-exact-height.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-opt-c-explicit-linear-exact-height.patch",
+      "before_sha256": null,
+      "sha256": "287a188c94801fd75240470eefffd31ba6a7c18f6f19b618808e4c804c1adb39"
+    },
+    "UniXNU/patches/mesa/turnip-phase1-observation.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-phase1-observation.patch",
+      "before_sha256": null,
+      "sha256": "e6343efbadafcb2672adc77a48f89c0267b8c499d2dacb7c93b3327cc6873474"
+    },
+    "UniXNU/patches/mesa/turnip-render-mode-for-attachment-memory.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-render-mode-for-attachment-memory.patch",
+      "before_sha256": "853c6f507b542e8e2d3c8314be0b69b485cde68709272cb9a46268c82a28d42a",
+      "sha256": "47779b6c8c3b14b6c276f30a252d9730a3e338ba9f8e976fc4b2c63a0e060fc9"
+    },
+    "UniXNU/patches/mesa/turnip-render-mode-turns.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-render-mode-turns.patch",
+      "before_sha256": null,
+      "sha256": "c9985686bd37840eccd96a0f2872972ba5576a5d5c06afbfbbef313e23b98eec"
+    },
+    "UniXNU/patches/mesa/turnip-shaders-shared-across-pipeline-caches.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-shaders-shared-across-pipeline-caches.patch",
+      "before_sha256": null,
+      "sha256": "54b2438548f90ee0f9a187725d4d58c31988f24b150f1020d1a9472284f0acee"
+    },
+    "UniXNU/scripts/build-adreno-metal-bridge.py": {
+      "repository": "UniXNU",
+      "path": "scripts/build-adreno-metal-bridge.py",
+      "before_sha256": "3757da6d7653cb3963c92526a7a10ab83282dbe68b3f48a30460502e6b8a13f1",
+      "sha256": "5d1bf5baa74826ea371a54b995e88074ff03822e731994ae2422851a8fa2d03a"
+    },
+    "UniXNU/scripts/build-adreno-metal-plugin.py": {
+      "repository": "UniXNU",
+      "path": "scripts/build-adreno-metal-plugin.py",
+      "before_sha256": "8e4bbca4d36b317b0c508a3b3e7f2900435486dfc80db3930016997ec8d26995",
+      "sha256": "24d8dd09e2eaae9288f3796fe514e719a83f350788d51efd6f26e762174699c9"
+    },
+    "UniXNU/scripts/build-turnip-darwin.py": {
+      "repository": "UniXNU",
+      "path": "scripts/build-turnip-darwin.py",
+      "before_sha256": "673bc847c48bb0f015963d743d2574ece156e164f0ebb8e1631a2143f6f093b8",
+      "sha256": "97ae7fcf7ff3475bb5bee481c1bc3cd3d564927821a21a6472c459a46cf5e294"
+    },
+    "UniXNU/scripts/data/gpu-metal-vulkan-inputs.json": {
+      "repository": "UniXNU",
+      "path": "scripts/data/gpu-metal-vulkan-inputs.json",
+      "before_sha256": "519d718a83ead90db6aa1c3280be3c55845e58749cb5db9ca3e5e114cba89212",
+      "sha256": "cbbd455b20f845063205ab71734c27351cfb14db02968fb36f7de5162aa776fe"
+    },
+    "UniXNU/scripts/make-gpu-addon.py": {
+      "repository": "UniXNU",
+      "path": "scripts/make-gpu-addon.py",
+      "before_sha256": "59774b3856c581ff58385b479ff5a329e0ce76e840ab471fc02127631bc7e258",
+      "sha256": "a2d9bdc0dbc4e49090aa1e1f13fe25a14133dbcab170991c4307b42f0e42faeb"
     }
   },
   "candidate_version": "V6.3",

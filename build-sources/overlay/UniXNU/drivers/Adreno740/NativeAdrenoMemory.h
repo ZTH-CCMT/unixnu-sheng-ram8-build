@@ -64,6 +64,7 @@ class NativeAdrenoMemory final {
     size_t bytes_=0,span_count_=0,span_capacity_=0;
     uint32_t device_references_=0;
     int32_t owner_pid_=0;   /* the process that allocated a system BO or made an import, for the holders' tables */
+    bool shared_=false;
     bool prepared_=false,quarantined_=false,write_combined_=false,system_=false,borrowed_=false,owned_=false;
     bool import_noted_=false;   /* an import counted in native_adreno_import_memory until release() */
     bool synchronized_=false;   /* declareSynchronized(): its writers keep the device's view current themselves */
@@ -94,12 +95,14 @@ public:
      * one: such a BO has a grant instead of a descriptor, costs the VM no page, and its client views map its physical runs. Whatever
      * the pool does not serve takes the descriptor path above. */
     IOReturn allocateSystem(size_t bytes,unsigned output_bits,size_t byte_budget,bool write_combined,
-        struct NativeAdrenoSystemPages *prepared=nullptr);
+        struct NativeAdrenoSystemPages *prepared=nullptr,bool coherent=false);
     /* allocateSystem's slow part, which needs no driver state: the descriptor made and wired (the VM's zero fill and attribute) and, for
-     * default-attribute pages, the zero fill written back. The caller does it before taking the driver's lock (i14aef633e: 5454 BoAllocs
-     * held it 4.0 s, every other process's submit waiting); allocateSystem adopts it, and discardSystem gives back one it did not take. */
+     * default-attribute pages, the zero fill written back (skipped when the GPU maps owned BOs IO-coherently). The caller does it before
+     * taking the driver's lock (i14aef633e: 5454 BoAllocs held it 4.0 s, every other process's submit waiting); allocateSystem adopts it,
+     * and discardSystem gives back one it did not take. */
     /* output_bits: the client's physical address width, for pool pages (0: the descriptor path only). */
-    static IOReturn prepareSystem(size_t bytes,bool write_combined,struct NativeAdrenoSystemPages *out,unsigned output_bits=0);
+    static IOReturn prepareSystem(size_t bytes,bool write_combined,struct NativeAdrenoSystemPages *out,unsigned output_bits=0,
+        bool coherent=false);
     static void discardSystem(struct NativeAdrenoSystemPages *);
     /* Memory pressure: the system could not give a user BO its memory (allocateSystem failed); cleared by the next one that succeeds.
      * Clients read it in Query and give their cached BOs back. */
@@ -164,11 +167,13 @@ public:
     IOReturn releaseSystemInto(struct NativeAdrenoSystemPages *out);
     IOReturn holdForDevice();
     IOReturn retireAfterQuiescence();
-    void quarantine() {quarantined_=true;}
-    /* Requires real CPU/device exclusion and retained ownership. Both operations
-     * require offset and a nonzero byte count to be 4 KiB multiples, and the
-     * entire range [offset, offset + bytes) must lie within the object.
-     * Before GPU writes, clean+invalidate; after genuine completion, invalidate only.
+    /* A buffer every address space maps for the device's whole life (the context's shared buffers) is not taken out of use when
+     * one of those address spaces fails: the others still run on it, and the failed one's reference keeps it from being released. */
+    void declareShared() {shared_=true;}
+    void quarantine() {if(!shared_)quarantined_=true;}
+    /* Requires retained CPU/device exclusion and 4 KiB-aligned offset/length
+     * entirely within the backing. Before GPU writes, clean+invalidate;
+     * after genuine completion, invalidate only.
      * CPU must not dirty these pages while the device owns access. */
     /* A write-combined object is skipped unless include_write_combined: then its pages are maintained through the physical aperture,
      * for a client whose view turned out to be cacheable after all (NativeAdrenoVm::distrustWriteCombined). */

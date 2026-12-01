@@ -4,6 +4,8 @@
 #include "NativeAdrenoPreempt.h"
 #include "NativeAdrenoRing.h"
 #include "NativeAdrenoVm.h"
+#include "NativeAdrenoGlobalImportIndex.h"
+#include <string.h>
 
 /* Immutable first two timeout captures, sampled in the submission lock.
  * [0] reason, [1] event valid, [2..3] progress/stall read IOReturn,
@@ -21,6 +23,20 @@ struct NativeAdrenoSubmitBuffer {
     uint64_t iova;
     size_t bytes;      /* Complete indirect-buffer range in bytes. */
 };
+/* OPT-E1: per-surface producer fence query result for GopFramebuffer direct scanout. */
+struct NativeAdrenoSurfaceFenceInfo {
+    uint32_t global_submitted;
+    uint32_t global_retired;
+    uint32_t ring_done[2];
+    uint32_t surf_target[2];   /* highest pending fence per ring that may write surface (0 = none) */
+    uint32_t recovery_epoch;   /* increments on recover()/markPreemptDead() -> fallback to global */
+    uint32_t detail_state;     /* 0=notpub, 1=trylock_busy, 2=ok, 3=unknown */
+    uint32_t flags;            /* bit0=fallback_job, bit1=matched_r0, bit2=matched_r1, bit3=preemption_on */
+};
+/* M4.8 Component C: lock-free GPU fence-completion watch hooks for GopFramebuffer direct scanout. */
+extern "C" void native_adreno_register_display_wake(void (*cb)(void *ctx),void *ctx);
+extern "C" void native_adreno_arm_display_watch(uint32_t r0Target,uint32_t r1Target,uint32_t globalTarget,bool useSurface);
+extern "C" void native_adreno_disarm_display_watch(void);
 /* Coherence samples (int-070): [0] submissions sampled; [1..3] the last one's first IB word through the kernel's cacheable alias,
  * through DRAM before and through DRAM after the CPU cache maintenance of every mapped BO (~0 when unreadable); [4] samples whose
  * three values differ and [5..7] the first such sample. */
@@ -43,14 +59,19 @@ extern "C" volatile uint64_t native_adreno_long_jobs[8][8],native_adreno_slow_jo
 /* The first stage of a stall (write pointer given again, translations dropped) and what the CP did before it: [0] the fence, [1] us
  * it had been pending, [2..7] the CP's progress (NativeAdrenoRing::progressState: IB1 base lo/hi, IB2 base lo/hi, IB1 and IB2 dwords
  * left) at the fence's first timed-out wait, [8..13] at the stage, [14..19] 500 us later, just before the stage acts, [20] bit 0: the
- * CP moved between the first wait and the stage, bit 1: it moved in the 500 us, [21] us from the stage to the job's retirement seen
+ * CP moved between the first wait and the stage, bit 1: it moved in the 500 us, bits 2 and 3: the same for the BV thread alone (its
+ * read pointer, IB bases and dwords left: BR can stand still at a wait for BV while the visibility pass runs), [21] us from the stage to the job's retirement seen
  * (0: not yet), [22] the job's pid, [23] its IBs | ring << 16 | (priority + 1) << 24, [24] its IB bytes, [25] stages recorded. */
 extern "C" volatile uint32_t native_adreno_stall_kick[26];
+/* Count of bounded CP_CONTEXT_SWITCH_YIELD nudges issued to unstick an idle-parked preemption switch. */
+extern "C" volatile uint32_t native_adreno_preempt_nudges;
 /* A GPU restart after a hang (NativeAdrenoSubmit::recover): the board resets the GPU and brings the CP up again on the same ring (a6xx_recover
  * and hw_init), calling NativeAdrenoRing::restart(completed) between the reset and its CP init. Nonzero: the GPU could not be restarted. */
 typedef IOReturn (*NativeAdrenoRestart)(void *cookie,NativeAdrenoRing *ring,uint32_t completed);
 struct NativeAdrenoRecovery {
     uint32_t fence;            /* the fence the GPU hung on */
+    uint32_t completed;        /* completed prefix installed before replay */
+    uint32_t fault_status;     /* SMMU fault status captured before reset */
     uint32_t replayed;         /* submissions given to the ring again after the restart */
     NativeAdrenoVm *guilty;    /* the VM of the hung submission, null when no job held that fence */
     IOReturn status;
@@ -108,7 +129,15 @@ private:
         uint8_t replays=0;            /* how many GPU restarts replayed it */
         uint64_t replay_us=0;         /* when it was last given to the ring again (0: never) */
         uint32_t ib_bytes=0;          /* the bytes of its IBs (UINT32_MAX at most) */
+        bool is_ws=false;             /* OBS-3: render-server client (stats_slot_ == 0) */
+        NativeAdrenoSubmitManifest manifest{}; /* OBS-3 shadow snapshot for completion audit */
+        enum : uint8_t {JobWriteMax=16};
+        NativeAdrenoWriteTarget writes[JobWriteMax]{};
+        uint8_t write_count=0;
+        bool writes_complete=false;   /* OPT-E1: true iff all GPU writes captured in writes[] */
+        void reset() { memset(this,0,sizeof(*this)); priority=-1; }
     };
+    static_assert(__is_trivially_copyable(Job), "Job::reset uses memset");
     /* The jobs, grown on demand; a job never moves. Iterates as Job &. */
     struct JobList {
         Job **items=nullptr;size_t count=0;
@@ -118,7 +147,8 @@ private:
     } jobs_;
     /* msm hangcheck state: the fence seen at the last check, the progress retries spent on it and the CP state then (a6xx_progress). */
     struct HangProgress {
-        uint32_t fence=0,retries=0,cp[6]{};
+        uint32_t fence=0,retries=0,cp[6]{},bv[5]{};
+        bool bv_valid=false;
     } hang_[2];
     bool madeProgress(unsigned index);
     NativeAdrenoVm *vm_=nullptr;   /* the default VM: the kernel's table, installed at bring-up */
@@ -160,12 +190,16 @@ private:
     PreemptSetup preempt_setup_{};
     int32_t next_priority_=-1;    /* the Metal GPU priority of the next submission (-1: not given) */
     int32_t next_role_=0;         /* the GPU role of the task submitting next (only logged) */
+    bool next_is_ws_=false;       /* OBS-3: true for render-server client */
+    NativeAdrenoSubmitManifest pending_manifest_{}; /* off-stack scratch for obs3AuditSubmit */
     bool last_stranded_=false;
     uint32_t recovery_info_[4]={};   /* the last recovery: the hung job's ring (9: none), each ring's newest fence, the ring the CP ran */
     /* A switch that cannot be made (the trigger refused, or the CP did not finish one in time) leaves the second ring's jobs without a
      * CP to run them. The ring is then given up for good (preempt_dead_, with the reason) and the GPU restart replays what it holds on
      * the first ring (stranded_: recover() starts from the oldest job that never ran). */
-    enum : uint32_t {PreemptSwitchTimeoutUs=1000000,PreemptStrandedUs=2000000,PreemptAgingUs=250000,PreemptAgingSliceUs=2000};   /* switch watchdog 1 s; a ring-1 job unreached for 2 s */
+    enum : uint32_t {PreemptSwitchTimeoutUs=1000000,PreemptStrandedUs=2000000,
+        PreemptAgingDefaultUs=20000,PreemptAgingMinUs=1000,PreemptAgingMaxUs=1000000,PreemptAgingSliceUs=2000,
+        PreemptNudgeFirstUs=10000,PreemptNudgeSecondUs=50000,PreemptNudgeMax=2};   /* switch watchdog 1 s; ring-1 aging default 20 ms */
     bool preempt_dead_=false,stranded_=false,aging_grant_=false;
     /* A full reset may leave ring 0 with only CP init/secure-mode packets and
      * no executed preemption prologue/yield. Keep new work on ring 0 for this
@@ -173,8 +207,26 @@ private:
      * ring fence ledger or recovery/error semantics. */
     bool single_ring_after_reset_=false;
     uint64_t low_service_us_=0,low_slice_until_=0;
-    uint32_t dead_reason_=0,rescues_=0;
+    uint32_t dead_reason_=0,rescues_=0,recovery_epoch_=0;
+    /* M4.8 3D-4: 256-slot zero-heap GPU write generation table keyed by {first_pa, mid_pa, last_pa}.
+     * overflow_gen starts at 1 and increments on slot eviction, incomplete fallback submit, or recovery/reset. */
+    enum : uint32_t { SurfaceGenSlots = 256 };
+    struct SurfaceGenEntry {
+        uint64_t first_pa=0,mid_pa=0,last_pa=0,byte_len=0;
+        uint32_t gen=0;
+        uint32_t lru=0;
+    };
+    SurfaceGenEntry surface_gen_[SurfaceGenSlots]{};
+    uint32_t surface_gen_overflow_=1;
+    uint32_t surface_gen_lru_=0;
+    NativeAdrenoGlobalImportIndex global_imports_{};
+    void resetSurfaceGenTable();
+    void bumpSurfaceGenOverflow();
+    void recordSurfaceWrites(const NativeAdrenoWriteTarget *writes,uint8_t count,bool complete);
+    uint32_t preempt_aging_us_=PreemptAgingDefaultUs,preempt_nudges_=0;
+    uint32_t dropped_jobs_=0;   /* jobs ended without retiring: their process's address space was out of use */
     void markPreemptDead(uint32_t reason);
+    void checkDisplayWatch(bool forceWake=false);
     NativeAdrenoRing *ringOfFence(uint32_t fence) const;
     unsigned ringForPriority() const;
     void startSwitch(unsigned index,bool agingGrant);
@@ -186,6 +238,7 @@ private:
     /* The ring a job ran on (the first ring when there is one only). Everything that reads or writes that ring's registers goes
      * through it. */
     NativeAdrenoRing *ring(unsigned index=0) {return index<ring_count_?rings_[index]:ring_;}
+    const NativeAdrenoRing *ring(unsigned index=0) const {return index<ring_count_?rings_[index]:ring_;}
     void driveSwitch(const NativeAdrenoRingClock *clock);
     /* Polls the target ring without retiring any job. With
      * two rings a wait that pauses drives the switch between them after every pause. */
@@ -205,7 +258,8 @@ private:
         uint64_t began_us=0,last_us=0,kick_us=0;
     } stall_;
     uint32_t stall_begin_cp_[6]{};   /* the CP's progress at the stalled fence's first timed-out wait */
-    bool stall_begin_cp_valid_=false;
+    bool stall_begin_cp_valid_=false,stall_begin_bv_valid_=false;
+    uint32_t stall_begin_bv_[5]{};   /* and the BV thread's */
     uint64_t ring_retired_us_[2]{};uint32_t ring_retired_fence_[2]{};   /* the newest retirement seen on each ring */
     bool attached_=false,poisoned_=false;
     bool gbif_reset_pending_=false;  // One board recovery attempt after an unconfirmed shared halt release.
@@ -235,6 +289,7 @@ public:
     uint32_t recoveryInfo(unsigned i) const {return i<4?recovery_info_[i]:0;}
     /* 9: post-reset ring-0 routing selected, not a recovery success status. */
     uint32_t deadReason() const {return preempt_dead_?dead_reason_:(single_ring_after_reset_?9:0);}
+    uint32_t preemptAgingUs() const {return preempt_aging_us_;}
     /* The second ring and the switch between them. Both rings must be attached, their records and SMMU info pages mapped; the
      * caller keeps those buffers alive. `on` false keeps the second ring out of use (the first ring alone, as before). The rings
      * must have been given their own preemption state (NativeAdrenoRing::setPreempt). */
@@ -246,6 +301,10 @@ public:
     bool preemptIrq();
     /* Global completed prefix for scanout: later completions on another ring cannot skip pending work. */
     bool fenceProgress(uint32_t *submitted,uint32_t *retired,uint32_t *rings=nullptr);
+    /* OPT-E1: global progress plus per-ring highest pending producer fence for a scanout surface
+     * identified by physical pages (first_pa, mid_pa, last_pa). Falls back conservatively on any
+     * job with !writes_complete or zero first_pa. */
+    bool surfaceFenceProgress(uint64_t first_pa,uint64_t mid_pa,uint64_t last_pa,NativeAdrenoSurfaceFenceInfo *info);
     /* Whether the CP has still to write fence on the ring that issued it: true only for a fence a job holds (or, with one ring, one
      * that ring handed out) whose ring's fence word is below it. A fence of the other ring that is still pending does not count, unlike
      * the scanout's prefix. False for everything else (a retired or unknown fence, a poisoned object), where wait() has the answer.
@@ -271,7 +330,7 @@ public:
         return true;
     }
     NativeAdrenoSubmit()=default;
-    ~NativeAdrenoSubmit()=default;
+    ~NativeAdrenoSubmit() {global_imports_.release();}
     NativeAdrenoSubmit(const NativeAdrenoSubmit &)=delete;
     NativeAdrenoSubmit &operator=(const NativeAdrenoSubmit &)=delete;
     IOReturn attach(NativeAdrenoVm *,NativeAdrenoRing *);
@@ -284,8 +343,9 @@ public:
         uint32_t *fence);
     /* The same for the buffers of one process's VM (null: the default VM); with table switching on, the GPU runs the job on that
      * VM's table. The clock is for the CPU switch's wait for the GPU to go idle. */
+    void nextIsCompositor(bool ws) {next_is_ws_=ws;}
     IOReturn submit(NativeAdrenoVm *,const NativeAdrenoSubmitBuffer *,size_t,uint64_t queue,uint32_t *fence,
-        const NativeAdrenoRingClock *);
+        const NativeAdrenoRingClock *,const NativeAdrenoSubmitManifest *manifest=nullptr);
     /* Turns on table switching (mode 1 or 2, see table_mode_); write installs a TTBR0 from the CPU (used by mode 1 and to leave a
      * table that is about to be freed). Only with no job outstanding. */
     IOReturn setTableSwitching(unsigned mode,IOReturn (*write)(void *,uint64_t),void *cookie,
@@ -316,10 +376,22 @@ public:
      * since the last check while work is pending and the CP made no progress either (a6xx_progress: IB1/IB2 base and remaining words, at
      * most DRM_MSM_HANGCHECK_PROGRESS_RETRIES (3) checks in a row on one fence). */
     IOReturn hangCheck(bool *hung);
-    /* msm's recover_worker: the job on the hung fence is the guilty one (its VM is marked, NativeAdrenoVm::noteHang), the ring fence
-     * moves past it, restart resets the GPU, the guilty job is retired, then every later job is submitted again with its own fence
-     * (a job of an unusable VM without its buffers). Callers serialize this with every other method. A failed restart poisons. */
-    IOReturn recover(NativeAdrenoRestart restart,void *cookie,const NativeAdrenoRingClock *,NativeAdrenoRecovery *);
+    /* A fault or hang retires the guilty fence and replays later jobs. A scheduling rescue replays every unfinished job from
+     * oldest onward. fault_status selects fault recovery even when a ring switch stranded pending work. The guilty VM receives
+     * noteHang; an unusable VM gets empty commands on replay. Callers serialize this with every other method. */
+    IOReturn recover(NativeAdrenoRestart restart,void *cookie,const NativeAdrenoRingClock *,NativeAdrenoRecovery *,uint32_t fault_status=0);
+    /* M4.8/M4.9 3D-4: query monotonic GPU write generation ((overflow_gen << 32) | entry_gen); 0 if invalid. */
+    uint64_t querySurfaceGen(uint64_t first_pa,uint64_t mid_pa,uint64_t last_pa,uint64_t byte_len=0) const;
+    /* M4.9 #767 Fix #4: device-global partial imported alias tracking across all client VMs. */
+    void trackImportedSurfaceMap(const NativeAdrenoMemory *memory) {global_imports_.trackMap(memory);}
+    void trackImportedSurfaceUnmap(const NativeAdrenoMemory *memory) {global_imports_.trackUnmap(memory);}
+    bool hasPartialImportedAlias() const {return global_imports_.hasPartialAlias();}
+    size_t partialImportedAliasPages() const {return global_imports_.partialAliasPages();}
+    /* M4.9 R2-1: software-retired fence status clamping strictly against ALL job.active entries
+     * (NEVER advances past an active job before release(*job) + acquireImportedScoped() finished). */
+    bool softwareFenceStatus(uint32_t *submitted,uint32_t *global_retired,uint32_t ring_retired[2]) const;
+    uint32_t recoveryEpoch() const {return recovery_epoch_;}
+    bool preemptDead() const {return preempt_dead_;}
     bool poisoned() const {return poisoned_;}
     size_t outstanding() const;
     NativeAdrenoSubmitStats stats() const {return stats_;}

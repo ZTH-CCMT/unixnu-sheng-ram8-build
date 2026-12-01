@@ -8,6 +8,16 @@ Two priority rings preserve queue FIFO and per-ring page tables. Context switchi
 
 Build and interface details: [documentation](https://unixnu.com/drivers/adreno740). Component sources and dependencies: [catalog](https://unixnu.com/reference/components).
 
+The first 16 hang recoveries record the pre-reset CP state, SMMU status and
+recovery result in the kernel log. With `gpu-trace=1`, the same records are
+retained as GPU trace metadata. Stranded ring-switch recoveries capture the
+ring state before resetting its pointers.
+
+Rejected submissions retain their first 16 validation failures in
+`native_adreno_submit_rejections` and GPU trace event 66. Records identify the
+stage, IB index, native status, handle and requested/mapped ranges. The stages
+are declared in `NativeAdrenoSubmitDiagnostic.h`. Busy ring retries are excluded.
+
 ## Fence waits
 
 A waiter sleeps until the completion pass finds its fence written on the ring that issued it; its only timeout is the caller's deadline. The board's GPU interrupt handler asks for the pass through `native_adreno_gpu_interrupt(status)`; the pass retires finished jobs, looks at the switch between the two rings again and wakes the waiters. The hang check runs one pass per period. A wait that pauses under the driver's lock drives the ring switch itself. `gpu-fence-wake=0` keeps the board's timed pause for the waiters. Counters: `native_adreno_fence_wake`.
@@ -37,6 +47,8 @@ Counters: `native_adreno_pool_state` (ranges, KiB total, free and lowest free, g
 With `gpu-trace=1` and `log-gpu=1`, the boot log shows the last WPTR handoff sample from each ring that received work during a switch. It records the fence and software WPTR before the switch and at completion, whether a restore was pending, the hardware readback with its validity mask, and any exhausted write retries. The stall handler retains the matching handoff if the stalled fence falls within that sample's appended range.
 
 The stall action row records the TLB invalidation and WPTR kick results separately. Both actions still run in the existing recovery order.
+
+The hang check takes a CP snapshot before recovery and retains it until the next hang. `native_adreno_stall_hang` identifies that hang. For a fault with a zero upper address word, `native_adreno_stall_fault` searches the job's IB1s and up to 512 referenced IB2s for the low word and a nearby base followed by zero. Matches are diagnostic candidates, not decoded address operands. Each new snapshot clears the previous search.
 
 `NativeGpuPerfCounters.h` defines the opt-in 19-counter A7XX BR plan used by sheng diagnostics. Capture records selector readback, unstable 64-bit reads, reset masks and preemption epochs. The host check verifies the register plan against pinned Mesa XML.
 

@@ -1,0 +1,154 @@
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+index 47e1939..dadd072 100644
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -164,12 +164,13 @@ tu_cs_add_bo(struct tu_cs *cs, uint32_t size)
+ 
+    struct tu_bo *new_bo;
+ 
+-   VkResult result =
+-      tu_bo_init_new(cs->device, NULL, &new_bo, size * sizeof(uint32_t),
+-                     (enum tu_bo_alloc_flags)(COND(!cs->writeable,
+-                                                   TU_BO_ALLOC_GPU_READ_ONLY) |
+-                                              TU_BO_ALLOC_ALLOW_DUMP),
+-                     cs->name);
++   enum tu_bo_alloc_flags flags = (enum tu_bo_alloc_flags)
++      (COND(!cs->writeable, TU_BO_ALLOC_GPU_READ_ONLY) | TU_BO_ALLOC_ALLOW_DUMP);
++#ifdef TU_HAS_DARWIN
++   flags = (enum tu_bo_alloc_flags)(flags | TU_BO_ALLOC_PREFER_CPU_MAPPED);
++#endif
++   VkResult result = tu_bo_init_new(cs->device, NULL, &new_bo,
++                                    size * sizeof(uint32_t), flags, cs->name);
+    if (result != VK_SUCCESS) {
+       return result;
+    }
+diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
+index 299b644..3adea6f 100644
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -29,6 +29,7 @@ enum tu_bo_alloc_flags {
+    TU_BO_ALLOC_DMABUF = 1 << 4,
+    TU_BO_ALLOC_SHAREABLE = 1 << 5,
+    TU_BO_ALLOC_IMPLICIT_SYNC = 1 << 6,
++   TU_BO_ALLOC_PREFER_CPU_MAPPED = 1 << 7,
+ };
+ 
+ enum tu_mem_sync_op {
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+index 7a1cf06..26c2cb0 100644
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -91,6 +91,7 @@ struct darwin_cached_bo {
+ };
+ struct darwin_bo_cache_stats {
+    uint64_t lookups, hits, inserts, evictions, flushes, bytes_peak;
++   uint64_t cs_mapped_hits, cs_unmapped_hits, cs_misses;
+ };
+ 
+ /* The GPU address space as two red-black trees over the free holes (Mesa's rb_tree, the same algorithm as XNU's libkern/tree.h): by
+@@ -212,6 +213,23 @@ tu_darwin_bo_cache_stats(uint64_t out[8])
+    pthread_mutex_unlock(&darwin_stats_lock);
+ }
+ 
++extern "C" __attribute__((visibility("default"))) void tu_darwin_cs_bo_stats(uint64_t out[3]);
++extern "C" __attribute__((visibility("default"))) void
++tu_darwin_cs_bo_stats(uint64_t out[3])
++{
++   memset(out, 0, 3 * sizeof(uint64_t));
++   pthread_mutex_lock(&darwin_stats_lock);
++   struct darwin_retire_state *retire = darwin_stats_state;
++   if (retire) {
++      pthread_mutex_lock(&retire->lock);
++      out[0] = retire->cache_stats.cs_mapped_hits;
++      out[1] = retire->cache_stats.cs_unmapped_hits;
++      out[2] = retire->cache_stats.cs_misses;
++      pthread_mutex_unlock(&retire->lock);
++   }
++   pthread_mutex_unlock(&darwin_stats_lock);
++}
++
+ /* The priority the driver was last given for this process (NativeAdrenoMethodSetPriority). */
+ static NativeAdrenoAbiPriority dw_priority;
+ static bool dw_priority_known;
+@@ -843,19 +861,31 @@ darwin_cache_put(struct tu_device *dev, struct darwin_retire_state *retire, cons
+    return true;
+ }
+ 
+-/* The most recently cached BO of a class (its pages are the warmest). A BO the caller needs zeroed must have a CPU view to zero it by. */
++/* An immediate CPU access prefers an existing view. The smallest compatible,
++ * most recent BO wins within each class. Internal zeroing requires a view. */
+ static bool
+-darwin_cache_get(struct darwin_retire_state *retire, uint64_t size, bool read_only, bool need_mapping, struct darwin_cached_bo *out)
++darwin_cache_get(struct darwin_retire_state *retire, uint64_t size,
++                 enum tu_bo_alloc_flags flags, struct darwin_cached_bo *out)
+ {
++   const bool read_only = flags & TU_BO_ALLOC_GPU_READ_ONLY;
++   const bool need_mapping = flags & TU_BO_ALLOC_INTERNAL_RESOURCE;
++   const bool prefer_mapped = flags & TU_BO_ALLOC_PREFER_CPU_MAPPED;
+    ++retire->cache_stats.lookups;
+    int best = -1;
++   bool best_mapped = false;
+    for (unsigned i = 0; i < retire->cache_count; ++i) {
+       const struct darwin_cached_bo *e = &retire->cache[i];
+-      /* The class asked for, or a BO up to a quarter larger (the smallest such, then the most recent). */
+-      if (e->size >= size && e->size - size <= size / 4 && e->read_only == read_only && (!need_mapping || e->mapping) &&
+-          (best < 0 || e->size < retire->cache[best].size ||
+-           (e->size == retire->cache[best].size && e->stamp > retire->cache[best].stamp)))
++      if (e->size < size || e->size - size > size / 4 ||
++          e->read_only != read_only || (need_mapping && !e->mapping))
++         continue;
++      const bool mapped = prefer_mapped && e->mapping;
++      if (best < 0 || mapped > best_mapped ||
++          (mapped == best_mapped &&
++           (e->size < retire->cache[best].size ||
++            (e->size == retire->cache[best].size && e->stamp > retire->cache[best].stamp)))) {
+          best = (int)i;
++         best_mapped = mapped;
++      }
+    }
+    if (best >= 0) {
+       *out = retire->cache[best];
+@@ -863,6 +893,14 @@ darwin_cache_get(struct darwin_retire_state *retire, uint64_t size, bool read_on
+       retire->cache[best] = retire->cache[--retire->cache_count];
+       ++retire->cache_stats.hits;
+    }
++   if (prefer_mapped) {
++      if (best_mapped)
++         ++retire->cache_stats.cs_mapped_hits;
++      else if (best >= 0)
++         ++retire->cache_stats.cs_unmapped_hits;
++      else
++         ++retire->cache_stats.cs_misses;
++   }
+    if (!(retire->cache_stats.lookups & 4095))
+       darwin_cache_log(retire);
+    return best >= 0;
+@@ -1114,12 +1152,12 @@ darwin_bo_init(struct tu_device *dev, struct vk_object_base *base,
+       pthread_mutex_lock(&retire->lock);
+       VkResult swept = retire->failure;
+       reused = swept == VK_SUCCESS &&
+-               darwin_cache_get(retire, alloc_size, read_only, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), &hit);
++               darwin_cache_get(retire, alloc_size, flags, &hit);
+       if (swept == VK_SUCCESS && !reused && retire->count) {
+          swept = darwin_reap_locked(dev, retire);
+          if (swept == VK_SUCCESS) {
+             darwin_cache_trim(dev, retire);
+-            reused = darwin_cache_get(retire, alloc_size, read_only, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), &hit);
++            reused = darwin_cache_get(retire, alloc_size, flags, &hit);
+          }
+       }
+       pthread_mutex_unlock(&retire->lock);
+@@ -2055,8 +2093,11 @@ vk_darwin_sync_wait_many(struct vk_device *_device, uint32_t wait_count,
+          }
+          if (all_fences && have_min)
+             return dw_wait_fence_locked_free(device, min_fence, abs_timeout_ns);
+-         if (have_min && dw_wait_fence_locked_free(device, min_fence, 0) == VK_SUCCESS)
+-            return VK_SUCCESS;
++         if (have_min) {
++            VkResult result = dw_wait_fence_locked_free(device, min_fence, 0);
++            if (result != VK_TIMEOUT)
++               return result;
++         }
+          if (abs_timeout_ns == 0 ||
+              (abs_timeout_ns != UINT64_MAX && os_time_get_nano() >= abs_timeout_ns))
+             return VK_TIMEOUT;
