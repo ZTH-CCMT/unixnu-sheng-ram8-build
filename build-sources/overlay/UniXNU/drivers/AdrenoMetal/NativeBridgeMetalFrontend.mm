@@ -7407,6 +7407,8 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  if(gPhase1Sh && cache && *cache) scanCacheDirPreOpen(cache,&preCacheFiles,&preCacheBytes);
 
  if(cache && *cache){configureShaderDiskCache(cache);gCacheRoot=cache;}
+#if TARGET_OS_OSX
+ // iPadOS rejects dup2 in the render server, so keep its inherited stderr.
  const bool renderStderr=diagOn() && nativeIsRenderServer();
  if(diagOn() && !gCacheRoot.empty() && (renderStderr || (getenv("NATIVE_METAL_DUMP_CB") && !strcmp(getprogname(),"iconservicesagent")))) {
   const std::string path=gCacheRoot+"/runtime-stderr.log";
@@ -7416,6 +7418,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
    if(fd!=STDERR_FILENO){dup2(fd,STDERR_FILENO);close(fd);}
   }
  }
+#endif
  gDevice=nmb_device_open(loader,cache);
  if(loader){gLoaderPath=loader;strlcpy(gPhase1LoaderPath,loader,sizeof gPhase1LoaderPath);}
  if(diagOn() && loader) {
