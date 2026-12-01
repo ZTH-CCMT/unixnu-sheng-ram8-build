@@ -22,7 +22,7 @@ definitions:
           -x c -c -o /dev/null -
 
     - &stage_sources
-      name: Check out pinned sources and apply the V6.3 touch overlay
+      name: Prepare and check the integrated GPU and display sources
       script: |
         set -eu
         top="$CM_BUILD_DIR/.unixnu-build"
@@ -44,9 +44,16 @@ definitions:
         checkout device UniXNU/UniXNU-sheng c7a034617b94e4f0826b8eb70db6bc612e1aa093
         checkout uefi-sheng UniXNU/uefi-sheng 66421cb7bb5694843aec8de1ca3d1de4c20cca38
         checkout UniXNU-sm8550-common UniXNU/UniXNU-sm8550-common 97665e28578483082b674e8375a8fa65f4cf49cf
+        python3 "$CM_BUILD_DIR/ci/select_gpu_revisions.py" --top "$top"
         python3 "$CM_BUILD_DIR/ci/materialize.py" --top "$top"
+        python3 "$CM_BUILD_DIR/ci/check_text_fixup_profiles.py" --top "$top"
         python3 -B -m unittest discover -s "$top/UniXNU/kits/XnuPrelink" -p 'test_*.py'
         python3 "$CM_BUILD_DIR/ci/check_adreno_preemption.py" "$top/UniXNU/drivers/Adreno740"
+        python3 "$CM_BUILD_DIR/ci/test_fetch_adreno_inputs.py"
+        python3 "$CM_BUILD_DIR/ci/test_quartzcore_framebuffer_patch.py"
+        python3 "$CM_BUILD_DIR/ci/test_gpu_client_close.py"
+        python3 "$CM_BUILD_DIR/ci/test_metal_resource_wait.py"
+        python3 "$top/UniXNU/drivers/GopFramebuffer/Test/check-integration-safety.py"
         python3 "$CM_BUILD_DIR/ci/check_metal_frontend.py" --top "$top"
         cd "$top"
         python3 device/scripts/check-bluetooth-platform.py
@@ -80,12 +87,12 @@ definitions:
         fi
         (
           cd "$top/os27-ram8-handoff"
-          zip -0 -q -r "$CM_BUILD_DIR/os27-ram8-v6.3-touch-handoff.zip" .
+          zip -0 -q -r "$CM_BUILD_DIR/os27-ram8-gpu-upstream-codemagic-handoff.zip" .
         )
 
 workflows:
-  unixnu-v63-touch-release-handoff:
-    name: UniXNU V6.3 Touch ARM64e boot handoff
+  unixnu-gpu-upstream-20261201:
+    name: UniXNU iPadOS 27 GPU Upstream ARM64e
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment: *macos_environment
@@ -94,5 +101,6 @@ workflows:
       - *stage_sources
       - *build_handoff
     artifacts:
-      - os27-ram8-v6.3-touch-handoff.zip
+      - os27-ram8-gpu-upstream-codemagic-handoff.zip
       - .unixnu-build/build-failure-logs/**/*.log
+      - .unixnu-build/metal-frontend-check.log
