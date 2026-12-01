@@ -40,7 +40,7 @@
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoPublish.cpp",
       "before_sha256": "7b44225444ce1741db5a3992037867d6c7016a5522a6621fc131dcd6fe4f000f",
-      "sha256": "5e3f41dafc1cc70ee6dce461a9e527e12454c5edb98aeaf125a1a38f98a2d9d7"
+      "sha256": "e868e5da132cd29cdda84da44352dd1e075c26c99155e66898b9d46b7d5b0696"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoSubmit.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
@@ -82,7 +82,7 @@
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
       "before_sha256": "6fce6b0f3e1a6d0dab7422d5d7b0172a78e1ac65226fab1f22f7cd49e33b0016",
-      "sha256": "c7cdcf670800be33c7cb304fa6edfe9c277d86c3e6fa4a2e3cce9743baf19f63"
+      "sha256": "7e2955e60cdd4f34211851999de6d843f8bbca696d0d74897f77a272a1cd2d2c"
     },
     "UniXNU/drivers/GopFramebuffer/Test/check-fence-wait.py": {
       "repository": "UniXNU/drivers/GopFramebuffer",
@@ -670,7 +670,7 @@
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "Test/check-integration-safety.py",
       "before_sha256": null,
-      "sha256": "a0292564324ddfa231c94ed4dd90e57b0a45d3b0146589cd2780d125d1bffda9"
+      "sha256": "889f1fc0e4a1c34437ad0fdb89290a04c90225a4886acd08a5961d3d6b9d1a68"
     },
     "UniXNU/drivers/GopFramebuffer/Test/test_direct_pipeline_fsm.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",

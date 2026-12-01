@@ -128,8 +128,8 @@ struct NativeLegacyDisplay:OSObject {
     const OriginalLegacySwapRequest *fenceFor=nullptr;uint32_t fenceTarget=0;uint64_t fenceSince=0;
     bool fenceCaptured=false,fenceSlow=false,e1HaveSurf=false;uint32_t e1SurfTarget[2]={},e1SurfEpoch=0;
     IOLock lock;IOLock *gpuCompletionLock=&lock;IOInterruptEventSource completionStorage;IOInterruptEventSource *gpuCompletionSource=&completionStorage;
-    bool gpuCopyOutstanding=false,gpuResultReady=false,fenceWakePending=false;int gpuResult=0;
-    IOWorkLoop loop;unsigned kicked=0,flipped=0,retired=0,polled=0,copyDone=0,armCalls=0,disarms=0;
+    bool gpuCopyOutstanding=false,gpuResultReady=false;int gpuResult=0;
+    IOWorkLoop loop;unsigned kicked=0,flipped=0,retired=0,copyDone=0,armCalls=0,disarms=0;
     int lastStatus=0;uint64_t lastRetiredTime=0;
     static uint64_t nowUs(){return now/1000;}
     uint64_t traceId(const OriginalLegacySwapRequest *r){return r?r->id:0;}
@@ -147,7 +147,6 @@ struct NativeLegacyDisplay:OSObject {
         assert(r==head);++retired;lastRetiredTime=t;removeValidated(r);head=nullptr;return true;
     }
     void finishGpuSwap(int status){++copyDone;lastStatus=status;}
-    void fenceTick(bool){++polled;}
 METHODS
 };
 static void initialize(NativeLegacyDisplay &d){d.validated[0]=&d.a;d.validatedGpuEpoch[0]=epoch;}

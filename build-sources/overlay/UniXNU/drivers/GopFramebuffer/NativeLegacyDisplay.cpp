@@ -721,8 +721,6 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // gpuCompletionLock serializes the producer with detaching the source. The family gate owns the frame state.
     IOLock *gpuCompletionLock=nullptr;
     IOInterruptEventSource *gpuCompletionSource=nullptr;
-    bool fenceWakeArmed=false; // Atomic: the gated display wants GPU progress notifications.
-    bool fenceWakePending=false; // Protected by gpuCompletionLock.
     bool gpuCopyOutstanding=false;
     bool gpuResultReady;
     int gpuResult;
@@ -1639,7 +1637,6 @@ public:
         IOLockLock(gpuCompletionLock);
         IOInterruptEventSource *source=gpuCompletionSource;
         gpuCompletionSource=nullptr;
-        fenceWakePending=false;
         const bool queued=gpuResultReady;
         if(queued){
             gpuResultReady=false;
@@ -1675,8 +1672,6 @@ public:
     static void transferEventReady(OSObject *owner,IOInterruptEventSource *,int) {
         auto *display=static_cast<NativeLegacyDisplay *>(owner);
         IOLockLock(display->gpuCompletionLock);
-        const bool fenceReady=display->fenceWakePending;
-        display->fenceWakePending=false;
         const bool copyReady=display->gpuResultReady;
         const int status=copyReady?display->gpuResult:0;
         if(copyReady) {
@@ -1684,22 +1679,12 @@ public:
             __atomic_store_n(&display->gpuCopyOutstanding,false,__ATOMIC_RELEASE);
         }
         IOLockUnlock(display->gpuCompletionLock);
-        if(fenceReady)display->fenceTick(true);
         if(copyReady) {
             display->finishGpuSwap(status);
             display->release();
         }
     }
 public:
-    void signalFenceProgress() {
-        if(!__atomic_load_n(&fenceWakeArmed,__ATOMIC_ACQUIRE) || !gpuCompletionLock)return;
-        IOLockLock(gpuCompletionLock);
-        if(gpuCompletionSource && !fenceWakePending) {
-            fenceWakePending=true;
-            gpuCompletionSource->interruptOccurred(nullptr,nullptr,0);
-        }
-        IOLockUnlock(gpuCompletionLock);
-    }
     // Called without the family gate. Signal the preallocated work source and return to the presenter.
     void gpuComplete(int status) {
         if(!gpuCompletionLock)return;

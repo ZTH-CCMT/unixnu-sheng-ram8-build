@@ -31,7 +31,6 @@
 #include "NativeGpuTrace.inc"
 
 extern "C" void proc_selfname(char *, int);
-extern "C" void native_legacy_gpu_fence_progress(void) __attribute__((weak_import));
 extern "C" int proc_selfpid(void);
 /* Submission callers hold g.lock. Keep the first failures outside the rolling
  * trace so a later snapshot still identifies the rejected IB. */
@@ -301,7 +300,6 @@ void fencePass(bool periodic)
     native_adreno_fence_wake[7]=native_adreno_fence_wake[7]+(after.triggers-before.triggers)+(after.completed-before.completed);
     IOLockUnlock(g.wake_lock);
     IOLockUnlock(g.lock);
-    if(!periodic && &native_legacy_gpu_fence_progress)native_legacy_gpu_fence_progress();
 }
 void fenceCall(thread_call_param_t,thread_call_param_t) {fencePass(false);}
 }
