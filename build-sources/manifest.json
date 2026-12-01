@@ -834,6 +834,12 @@
       "before_sha256": "8e4bbca4d36b317b0c508a3b3e7f2900435486dfc80db3930016997ec8d26995",
       "sha256": "24d8dd09e2eaae9288f3796fe514e719a83f350788d51efd6f26e762174699c9"
     },
+    "UniXNU/scripts/check-metal-runtime-interface.py": {
+      "repository": "UniXNU",
+      "path": "scripts/check-metal-runtime-interface.py",
+      "before_sha256": null,
+      "sha256": "842da34da26ad1324d5df5415f863eeec3c95482600a071c4d3117f81c5f188d"
+    },
     "UniXNU/scripts/build-turnip-darwin.py": {
       "repository": "UniXNU",
       "path": "scripts/build-turnip-darwin.py",
