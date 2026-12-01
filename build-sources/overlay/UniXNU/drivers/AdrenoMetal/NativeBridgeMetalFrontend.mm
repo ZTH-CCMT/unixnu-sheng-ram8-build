@@ -3996,7 +3996,7 @@ static inline bool feDedupEnabled() {
  NmbRenderPipeline *pHandle=((NBRenderPipeline *)state).handle;
  const uint64_t pipelineID=((NBRenderPipeline *)state).diagnosticId;
  const uint64_t commandID=self.commandBuffer->traceNumber;
- encodeLaterPinned(enc,[enc,pHandle]{
+ encodeLaterPinned(enc,[enc,pHandle,commandID,pipelineID]{
   const bool ok=nmb_render_set_pipeline(enc->_handle,pHandle);
   chainBind(commandID,pipelineID,(uintptr_t)enc->_handle,1,ok);
   encCheck(enc,ok,"setRenderPipelineState");
