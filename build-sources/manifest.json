@@ -394,7 +394,7 @@
       "repository": "UniXNU/drivers/AdrenoMetal",
       "path": "NativeBridgeMetalFrontend.mm",
       "before_sha256": "2184530dbcf9f869fcdef5998492d56f12480e1030822fd492784ac5844c9014",
-      "sha256": "9ab8726e5919123809919c7ae444f9d9f5f061263673f47e5e38638f628ec7b0"
+      "sha256": "b8f1e855f4abe588055645d1630f0f978e36295e488342d359658287b704649a"
     },
     "UniXNU/drivers/AdrenoMetal/PrimeShaders.h": {
       "repository": "UniXNU/drivers/AdrenoMetal",

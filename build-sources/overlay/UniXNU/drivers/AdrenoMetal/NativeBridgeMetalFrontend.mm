@@ -3336,6 +3336,11 @@ static render_scheduling::Workers<RenderSchedulingHost> &renderWorkers() {
  static auto *workers=new render_scheduling::Workers<RenderSchedulingHost>;
  return *workers;
 }
+static bool sharesRenderWorkerPolicy() {
+ // Only WindowServer shares its encoder policy with the four device workers.
+ // backboardd also handles input; keep its device workers on their normal scheduling path.
+ return TARGET_OS_OSX && nativeIsRenderServer();
+}
 // M4.7 Switch S1: Adopt CoreAnimation's Mach real-time constraint policy when present.
 // Non-RT references leave the worker's explicit Darwin QoS intact.
 static std::atomic<pthread_t> gEncodeReference{nullptr};
@@ -3376,7 +3381,7 @@ static EncodeThread &encodeThread() {
     const uint32_t depth=(uint32_t)t.queue.size(),tasks=(uint32_t)batch->count;
     tEncodeBatchId=batch->serial;
     encodeAdoptReference();
-    renderWorkers().adopt(pthread_self());
+    if(sharesRenderWorkerPolicy())renderWorkers().adopt(pthread_self());
     batchStage(batch->serial,2,batch->enqueuedUs,tasks,depth);
     const bool prof=cpuProfOn();
     const uint64_t wStart=prof?cpuProfNowNs():0;
@@ -7468,7 +7473,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
   }
  }
 #endif
- gDevice=nativeIsRenderServer()?nmb_device_open_with_worker_start(loader,cache,renderWorkerStart):nmb_device_open(loader,cache);
+ gDevice=sharesRenderWorkerPolicy()?nmb_device_open_with_worker_start(loader,cache,renderWorkerStart):nmb_device_open(loader,cache);
  if(loader){gLoaderPath=loader;strlcpy(gPhase1LoaderPath,loader,sizeof gPhase1LoaderPath);}
  if(diagOn() && loader) {
   if(gpuTraceOn())if(void *library=dlopen(loader,RTLD_NOW|RTLD_NOLOAD))
