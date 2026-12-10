@@ -87,12 +87,12 @@ definitions:
         fi
         (
           cd "$top/os27-ram8-handoff"
-          zip -0 -q -r "$CM_BUILD_DIR/os27-ram8-gpu-upstream-codemagic-handoff.zip" .
+          zip -0 -q -r "$CM_BUILD_DIR/os27-ram8-gpu-qos84-handoff.zip" .
         )
 
 workflows:
-  unixnu-gpu-upstream-20261201:
-    name: UniXNU iPadOS 27 GPU Upstream ARM64e
+  unixnu-gpu-qos84-20261210:
+    name: UniXNU iPadOS 27 GPU QoS 84 ARM64e
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment: *macos_environment
@@ -101,6 +101,6 @@ workflows:
       - *stage_sources
       - *build_handoff
     artifacts:
-      - os27-ram8-gpu-upstream-codemagic-handoff.zip
+      - os27-ram8-gpu-qos84-handoff.zip
       - .unixnu-build/build-failure-logs/**/*.log
       - .unixnu-build/metal-frontend-check.log

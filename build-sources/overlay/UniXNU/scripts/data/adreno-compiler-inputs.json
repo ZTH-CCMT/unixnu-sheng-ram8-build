@@ -82,7 +82,8 @@
     "patches/mesa/mesa-darwin-os-misc-sysctl.patch",
     "patches/mesa/turnip-local-mapped-bo-and-wait-error.patch",
     "patches/mesa/turnip-gmem-interior-blit.patch",
-    "patches/mesa/turnip-command-stream-status.patch"
+    "patches/mesa/turnip-command-stream-status.patch",
+    "patches/mesa/turnip-darwin-fence-watcher-qos.patch"
   ],
   "integer_fma_reference": {
     "repository": "https://github.com/ucb-bar/berkeley-softfloat-3",

@@ -394,7 +394,7 @@
       "repository": "UniXNU/drivers/AdrenoMetal",
       "path": "NativeBridgeMetalFrontend.mm",
       "before_sha256": "2184530dbcf9f869fcdef5998492d56f12480e1030822fd492784ac5844c9014",
-      "sha256": "5437787e9540d8b67fa0366557746439c200d287849ff1d2b6bd378003ce42b1"
+      "sha256": "9ab8726e5919123809919c7ae444f9d9f5f061263673f47e5e38638f628ec7b0"
     },
     "UniXNU/drivers/AdrenoMetal/PrimeShaders.h": {
       "repository": "UniXNU/drivers/AdrenoMetal",
@@ -430,7 +430,7 @@
       "repository": "UniXNU",
       "path": "scripts/data/adreno-compiler-inputs.json",
       "before_sha256": "add783c19b56cf439470d84640ddc4c14ef8336b12e89c519d6cbc43d53869bb",
-      "sha256": "628265c4bfd4b7e5516c83fdcd54cc22c0eb59e0e89db6893771d68673e0f948"
+      "sha256": "ff1344fba0188d35b79b56761ba7d107b486c4f4b2801622a928d67cd019411d"
     },
     "UniXNU/patches/mesa/turnip-gmem-interior-blit.patch": {
       "repository": "UniXNU",
@@ -826,7 +826,7 @@
       "repository": "UniXNU",
       "path": "scripts/build-adreno-metal-bridge.py",
       "before_sha256": "3757da6d7653cb3963c92526a7a10ab83282dbe68b3f48a30460502e6b8a13f1",
-      "sha256": "5d1bf5baa74826ea371a54b995e88074ff03822e731994ae2422851a8fa2d03a"
+      "sha256": "a35e7b2e9962b1aaabcab048d8feee3fe55ae584dcb403898776ed34c85dace9"
     },
     "UniXNU/scripts/build-adreno-metal-plugin.py": {
       "repository": "UniXNU",
@@ -857,8 +857,50 @@
       "path": "scripts/make-gpu-addon.py",
       "before_sha256": "59774b3856c581ff58385b479ff5a329e0ce76e840ab471fc02127631bc7e258",
       "sha256": "a2d9bdc0dbc4e49090aa1e1f13fe25a14133dbcab170991c4307b42f0e42faeb"
+    },
+    "UniXNU/drivers/AdrenoMetal/RenderWorkerScheduling.h": {
+      "repository": "UniXNU/drivers/AdrenoMetal",
+      "path": "RenderWorkerScheduling.h",
+      "before_sha256": null,
+      "sha256": "ea94f45475188e83f9efa4be815a0dd856a564b419f59ce0405561b7672e8df0"
+    },
+    "UniXNU/drivers/AdrenoMetal/bridge/NativeMetalBridge.rs": {
+      "repository": "UniXNU/drivers/AdrenoMetal",
+      "path": "bridge/NativeMetalBridge.rs",
+      "before_sha256": "37ab835d5d0c65449cb653cb194cde971af2555a74b55c256bae25cf90af68f2",
+      "sha256": "f6fa1bfdb66f79c0233513708819a7db729f5bde0c6f1833514d39fb02dc037c"
+    },
+    "UniXNU/drivers/AdrenoMetal/bridge/NativeMetalObjects.h": {
+      "repository": "UniXNU/drivers/AdrenoMetal",
+      "path": "bridge/NativeMetalObjects.h",
+      "before_sha256": "62441b591314e21860d16c2cb72718a8087323796c72cc0779e98abf6ec62a4c",
+      "sha256": "87cfe064aa656301c4a6eda39baa2597c62f38db4c970b0d7091b87b826f5f8c"
+    },
+    "UniXNU/drivers/AdrenoMetal/bridge/NativeMetalObjects.rs": {
+      "repository": "UniXNU/drivers/AdrenoMetal",
+      "path": "bridge/NativeMetalObjects.rs",
+      "before_sha256": "d74f6f7587060ed9eeb880fa4ef1c91bf2955a53992a4a7289b6962b7cd3f772",
+      "sha256": "c4d96b78b442090fcd97a71e31063ab73627f7b4810c1cd0d47fda5e6d59561c"
+    },
+    "UniXNU/drivers/AdrenoMetal/bridge/patches/0096-consumer-worker-start.patch": {
+      "repository": "UniXNU/drivers/AdrenoMetal",
+      "path": "bridge/patches/0096-consumer-worker-start.patch",
+      "before_sha256": null,
+      "sha256": "eda9b8457f0059495685ef00d8cf5d87f03a814d691bff549266af93964f8917"
+    },
+    "UniXNU/drivers/AdrenoMetal/bridge/render_worker_scheduling_host.cpp": {
+      "repository": "UniXNU/drivers/AdrenoMetal",
+      "path": "bridge/render_worker_scheduling_host.cpp",
+      "before_sha256": null,
+      "sha256": "ae54725ef2215701ae0c86f933520ef91bd3259aa2c2a1f04b4cb92203c00aaa"
+    },
+    "UniXNU/patches/mesa/turnip-darwin-fence-watcher-qos.patch": {
+      "repository": "UniXNU",
+      "path": "patches/mesa/turnip-darwin-fence-watcher-qos.patch",
+      "before_sha256": null,
+      "sha256": "2fc6cf3b7b0fcce05cd2548de80f7190fdadf99d738857dde3801d343eed9537"
     }
   },
-  "candidate_version": "V6.3",
+  "candidate_version": "GPU QoS #84",
   "base_actions_run": 43140807984
 }

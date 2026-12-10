@@ -20,10 +20,10 @@ PROFILE = 'ipados-27.0.1-24A446'
 DUMMY_CHIP = '13579bdf'
 RAM_BYTES = 8 * 1024**3
 DATA_BYTES = 215 * 1024**3
-VERSION = 'GPU upstream integration'
+VERSION = 'GPU QoS #84'
 GPU_BOARD_SOURCES = ('GpuPowerProbe.cpp', 'GpuSqeCapture.h', 'BootLog.c')
 TURNIP_KMD = 'src/freedreno/vulkan/tu_knl_darwin.cc'
-TURNIP_KMD_SHA = '7d15070535fbd3ac9ddb641e6cfad61db4eda96a6e0ca9cec556167a82539f44'
+TURNIP_KMD_SHA = '2d88fd32eb13c657a5ca2fb525f77c2eae5e678c6f15fb7b70d002fbac8614ac'
 SEED_SHA = 'e1bfa6971ef9fe6a27b53474c509cd518325459484230daf7f679642a04323b3'
 XNU_DEFAULT_CFLAGS = (
     '-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers '
