@@ -66,7 +66,7 @@ void testTimedPresentDecisions()
 {
     constexpr uint64_t P = 200000;      // 120 Hz period in mach ticks
     constexpr uint64_t H = 24000000;    // 1 s horizon
-    const uint64_t base = 10000000;
+    const uint64_t base = 100000000;
 
     // 1. Degenerate / immediate Due cases
     {
@@ -106,11 +106,41 @@ void testTimedPresentDecisions()
         assert(decide(base + P + P / 16, c) == Decision::OrdinaryUnphased && due(Decision::OrdinaryUnphased));
         // Further out (e.g. 2P ahead) -> NeedsPhase (held)
         assert(decide(base + 2 * P, c) == Decision::NeedsPhase && !due(Decision::NeedsPhase));
-        // Stale lastFrameEnd (>= 2P old) also triggers unphased path
+        // Stale lastFrameEnd (>= kMaxPhaseAgePeriods old) triggers unphased path; recent extrapolated anchor stays phased
         Clock stale = c;
-        stale.lastFrameEnd = base - 2 * P;
+        stale.lastFrameEnd = base - native_timed_present::kMaxPhaseAgePeriods * P;
         assert(decide(base + 2 * P, stale) == Decision::NeedsPhase);
         assert(decide(base + P, stale) == Decision::OrdinaryUnphased);
+        Clock uncalStale = c;
+        uncalStale.periodCalibrated = false;
+        uncalStale.lastFrameEnd = base - native_timed_present::kUncalibratedMaxPhaseAgePeriods * P;
+        assert(decide(base + 2 * P, uncalStale) == Decision::NeedsPhase);
+    }
+
+    // 3b. Break 2-frame latch-up: nextFrameEnd + 0.875*P (finish_update free_pages==1 stamp) is Due,
+    //     while explicit presentAtTime: (>= nextFrameEnd + P) stays Early!
+    {
+        Clock c{base, base, base - P / 4, P, H, base - 1000, false, true};
+        const uint64_t nextFE = (base - P / 4) + P;
+        assert(decide(nextFE + (P * 7) / 8, c) == Decision::Due);
+        assert(decide(nextFE + P, c) == Decision::Early);
+        assert(decide(nextFE + P + P / 8, c) == Decision::Early);
+    }
+
+    // 3c. 64-frame telescoping PeriodEstimator cancels intermediate IRQ jitter
+    {
+        native_timed_present::PeriodEstimator est{};
+        constexpr uint64_t nominal = 200000;
+        constexpr uint64_t actual = 200120;
+        uint64_t prev = 1000000;
+        bool updated = false;
+        for (unsigned i = 1; i <= native_timed_present::kPeriodSpanFrames; ++i) {
+            const int64_t jitter = (i == native_timed_present::kPeriodSpanFrames) ? 0 : ((i & 1) ? 4000 : -4000);
+            const uint64_t cur = 1000000 + static_cast<uint64_t>(i) * actual + static_cast<uint64_t>(jitter);
+            if (est.observe(cur, prev, nominal)) updated = true;
+            prev = cur;
+        }
+        assert(updated && est.measured == actual);
     }
 
     // 4. Post-sleep timebase invariance (nowContinuous = nowAbsolute + asleep)

@@ -12,10 +12,11 @@ namespace native_timed_present {
 struct Clock {
     uint64_t nowAbsolute, nowContinuous;
     uint64_t lastFrameEnd;  // mach absolute time of the last confirmed hardware latch (vsyncPllAnchor)
-    uint64_t period;        // frame period in mach absolute units (vsyncInterval)
+    uint64_t period;        // frame period in mach absolute units (measuredPeriod or vsyncInterval)
     uint64_t horizon;       // target further out than this is shown immediately (1 s)
     uint64_t accepted;      // mach absolute time the swap was validated/accepted (0: unknown)
     bool phasedOrdinary;    // false on macOS 26C5035r / iOS 27: render server stamps the frame end it wants
+    bool periodCalibrated = true;
 };
 
 enum class Decision {
@@ -30,6 +31,52 @@ inline bool due(Decision d)
 {
     return d == Decision::Due || d == Decision::Ordinary || d == Decision::OrdinaryUnphased;
 }
+
+constexpr uint64_t kMaxPhaseAgePeriods = 120;
+constexpr uint64_t kUncalibratedMaxPhaseAgePeriods = 16;
+constexpr unsigned kPeriodSpanFrames = 64;
+
+// Telescoping multi-frame span estimator (ported from ios-on-switch-lmao a7bb323b):
+// intermediate IRQ latencies cancel out so a 64-frame span estimates the true panel period within ~2 us.
+struct PeriodEstimator {
+    uint64_t spanStart = 0;
+    uint32_t spanCount = 0;
+    uint64_t measured = 0;
+
+    void reset()
+    {
+        spanStart = 0;
+        spanCount = 0;
+        measured = 0;
+    }
+
+    bool observe(uint64_t now, uint64_t last, uint64_t nominal)
+    {
+        if (!last || now <= last || !nominal) {
+            spanStart = now;
+            spanCount = 0;
+            return false;
+        }
+        const uint64_t delta = now - last;
+        if (delta < nominal - nominal / 8 || delta > nominal + nominal / 8) {
+            spanStart = now;
+            spanCount = 0;
+            return false;
+        }
+        if (spanCount == 0) {
+            spanStart = last;
+            spanCount = 1;
+            return false;
+        }
+        if (++spanCount < kPeriodSpanFrames)
+            return false;
+        const uint64_t spanAvg = (now - spanStart + spanCount / 2) / spanCount;
+        measured = measured ? (measured * 3 + spanAvg + 2) / 4 : spanAvg;
+        spanStart = now;
+        spanCount = 0;
+        return true;
+    }
+};
 
 inline Decision decide(uint64_t requestedContinuous, const Clock &c)
 {
@@ -46,10 +93,29 @@ inline Decision decide(uint64_t requestedContinuous, const Clock &c)
     // Unphased: only a stamp for the next vsync counts as ordinary (1 period + wake jitter <= P/16).
     const uint64_t span = c.period + (c.phasedOrdinary ? c.period / 2 : c.period / 16);
     const bool ordinary = c.accepted && (requested <= c.accepted || (requested - c.accepted) <= span);
-    if (!lastFrameEnd || c.nowAbsolute - lastFrameEnd >= 2 * c.period)
+    const uint64_t maxAge = c.periodCalibrated ? kMaxPhaseAgePeriods : kUncalibratedMaxPhaseAgePeriods;
+    const uint64_t elapsed = lastFrameEnd ? (c.nowAbsolute - lastFrameEnd) : 0;
+    const uint64_t agePeriods = elapsed / c.period;
+    if (!lastFrameEnd || agePeriods >= maxAge)
         return ordinary ? Decision::OrdinaryUnphased : Decision::NeedsPhase;
-    const uint64_t nextFrameEnd = lastFrameEnd + ((c.nowAbsolute - lastFrameEnd) / c.period + 1) * c.period;
+    uint64_t nextFrameEnd = lastFrameEnd + c.period;
+    if (agePeriods > 0) {
+        const uint64_t nearest = lastFrameEnd + ((elapsed + c.period / 2) / c.period) * c.period;
+        const uint64_t dist = nearest > c.nowAbsolute ? (nearest - c.nowAbsolute) : (c.nowAbsolute - nearest);
+        const uint64_t uncertainty = agePeriods * (c.periodCalibrated ? (c.period / 4096) : (c.period / 512));
+        if (dist <= uncertainty)
+            return ordinary ? Decision::OrdinaryUnphased : Decision::NeedsPhase;
+        nextFrameEnd = nearest > c.nowAbsolute ? nearest : (nearest + c.period);
+    }
     if (requested <= nextFrameEnd || requested - nextFrameEnd <= c.period / 2)
+        return Decision::Due;
+    // Break macOS 27.3 / iOS 27 IOMFBDisplay 2-frame latch-up (ported from ios-on-switch-lmao e4b1b529):
+    // when free_pages == 1, finish_update adds 1*P to (frame_time - 0.125*P), stamping nextFrameEnd + 0.875*P.
+    // Holding that stamp traps 120 Hz animations at 60 Hz (16.67 ms) indefinitely, while explicit
+    // presentAtTime: / CAMetalDisplayLink targets clamp to >= nextFrameEnd + P.
+    if (!c.phasedOrdinary && agePeriods <= 2 &&
+        requested > nextFrameEnd + (c.period * 3) / 4 &&
+        requested < nextFrameEnd + c.period - c.period / 16)
         return Decision::Due;
     return ordinary && c.phasedOrdinary ? Decision::Ordinary : Decision::Early;
 }

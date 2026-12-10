@@ -113,6 +113,7 @@ private:
         uint64_t queue=0;
         bool active=false;
         bool abort_on_reset=false;
+        bool retiring=false;  /* Claimed by two-phase unlocked acquireDeviceWrites() pass */
         uint64_t vm_next=0;   /* NativeAdrenoVm::nextHandle() at submission: a mapping with a handle from it on came later */
         uint64_t write_unmaps=0;
         NativeAdrenoVm *vm=nullptr;   /* the GPU address space (process page table) the job's buffers belong to */
@@ -199,6 +200,7 @@ private:
      * the first ring (stranded_: recover() starts from the oldest job that never ran). */
     enum : uint32_t {PreemptSwitchTimeoutUs=1000000,PreemptStrandedUs=2000000,
         PreemptAgingDefaultUs=20000,PreemptAgingMinUs=1000,PreemptAgingMaxUs=1000000,PreemptAgingSliceUs=2000,
+        PreemptMinSliceDefaultUs=0,PreemptMinSliceMaxUs=4000,
         PreemptNudgeFirstUs=10000,PreemptNudgeSecondUs=50000,PreemptNudgeMax=2};   /* switch watchdog 1 s; ring-1 aging default 20 ms */
     bool preempt_dead_=false,stranded_=false,aging_grant_=false;
     /* A full reset may leave ring 0 with only CP init/secure-mode packets and
@@ -206,6 +208,8 @@ private:
      * submitter's lifetime. This is routing policy, not a change to the dual
      * ring fence ledger or recovery/error semantics. */
     bool single_ring_after_reset_=false;
+    bool defer_submit_acquire_=false; /* When IRQ fencePass is active, submit() skips dc civac jobs */
+    bool retire_batch_active_=false; /* Exactly one batch owns retiring jobs under g.lock. */
     uint64_t low_service_us_=0,low_slice_until_=0;
     uint32_t dead_reason_=0,rescues_=0,recovery_epoch_=0;
     /* M4.8 3D-4: 256-slot zero-heap GPU write generation table keyed by {first_pa, mid_pa, last_pa}.
@@ -223,7 +227,7 @@ private:
     void resetSurfaceGenTable();
     void bumpSurfaceGenOverflow();
     void recordSurfaceWrites(const NativeAdrenoWriteTarget *writes,uint8_t count,bool complete);
-    uint32_t preempt_aging_us_=PreemptAgingDefaultUs,preempt_nudges_=0;
+    uint32_t preempt_aging_us_=PreemptAgingDefaultUs,preempt_min_slice_us_=PreemptMinSliceDefaultUs,preempt_nudges_=0;
     uint32_t dropped_jobs_=0;   /* jobs ended without retiring: their process's address space was out of use */
     void markPreemptDead(uint32_t reason);
     void checkDisplayWatch(bool forceWake=false);
@@ -269,7 +273,8 @@ private:
     uint32_t scratch_words_[NativeAdrenoSubmitMaxBuffers*4]{};
     Job *find(uint32_t fence);
     Job *free();
-    IOReturn release(Job &,bool completed=true);
+    enum class ReleaseMode { Completed, CacheAcquired, Cancelled };
+    IOReturn release(Job &,ReleaseMode mode=ReleaseMode::Completed);
     IOReturn poison();
     int32_t next_owner_=0;
     /* The clock of the last submission, for the time a job is seen retired (release has no clock of its own). */
@@ -312,6 +317,10 @@ public:
     bool fencePending(uint32_t fence);
     IOReturn captureScanoutTargets(const uint64_t *sortedPages,size_t count,uint32_t targets[2]);
     IOReturn scanoutProgress(const uint32_t targets[2],uint32_t retired[2]);
+    bool hasRetiringFenceAtOrBefore(uint32_t fence) const;
+    bool isFenceRetiring(uint32_t fence) const {return hasRetiringFenceAtOrBefore(fence);}
+    bool hasAnyRetiring() const;
+    void setDeferSubmitAcquire(bool on) {defer_submit_acquire_=on;}
     /* The switch counters, the ring the CP runs, whether a switch is in flight and the control register as the hardware holds it. */
     /* A word of ring `index`'s preemption record as the CPU sees it now (the CP saves the read pointer, info and errno there). */
     uint32_t recordWord(unsigned index,uint32_t byte_offset) const
@@ -363,7 +372,23 @@ public:
     IOReturn waitRange(uint64_t first,uint64_t count,const NativeAdrenoRingClock *,uint32_t timeout_us);
     /* Retires (without waiting) every job whose fence the CP has already passed, so completed work never pins buffers or
      * job slots just because nobody called wait(). */
-    IOReturn retireCompleted();
+    static constexpr size_t RetireBatchMaxJobs=8;
+    static constexpr size_t RetireBatchMaxAcquires=32;
+    struct RetireBatch {
+        Job *jobs[RetireBatchMaxJobs]{};
+        size_t job_count=0;
+        NativeAdrenoVm::AcquireItem acquires[RetireBatchMaxAcquires]{};
+        size_t acquire_count=0;
+        uint32_t inline_retired=0;
+        bool more=false;
+    };
+    IOReturn retireCompleted(bool skip_acquire_jobs=false);
+    /* Two-phase unlocked retirement: beginRetireCompleted() retires zero-maint jobs inline and collects
+     * pinned dc civac items for jobs needing cache invalidation; caller unlocks g.lock to run
+     * acquireDeviceWrites(), then calls finishRetireCompleted() back under g.lock. */
+    IOReturn beginRetireCompleted(RetireBatch *batch);
+    IOReturn finishRetireCompleted(RetireBatch &batch);
+    void abortRetireBatch(RetireBatch &batch);
     /* Waits for every outstanding job in submission order and retires its references. */
     IOReturn waitAll(const NativeAdrenoRingClock *,uint32_t timeout_us);
     /* Polls the CP timestamp; on completion retires every buffer reference. A fence whose job was already retired (by

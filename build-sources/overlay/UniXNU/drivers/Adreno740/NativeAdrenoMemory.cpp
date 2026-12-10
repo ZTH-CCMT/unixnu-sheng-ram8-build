@@ -594,18 +594,17 @@ IOReturn NativeAdrenoMemory::acquireDeviceWrites(size_t offset,size_t bytes,unsi
 }
 /* Imported pages have no kernel mapping here (and write-combined ones only a non-cacheable one); maintain each span's part of
  * [offset, offset+bytes) by physical address. */
-IOReturn NativeAdrenoMemory::maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation op)
+/* Weak fallback used only by host unit-test binaries that stub NativeAdrenoMaintainPhysicalPages without linking
+ * NativeAdrenoCpu.cpp; kernel builds link the strong batched implementation in NativeAdrenoCpu.cpp. */
+__attribute__((weak)) IOReturn NativeAdrenoMaintainPhysicalSpans(const NativeAdrenoPhysicalSpan *spans,size_t count,
+    size_t offset,size_t bytes,NativeAdrenoCacheOperation op)
 {
-    // Span offsets are in allocation order. Start at the first intersecting span.
-    size_t first=0,limit=span_count_;
-    while(first<limit) {
-        const size_t mid=first+(limit-first)/2;
-        const auto &span=spans_[mid];
-        if(span.offset+span.bytes<=offset)first=mid+1;else limit=mid;
-    }
+    if(!spans || !count || !bytes || ((offset|bytes)&4095) || offset>SIZE_MAX-bytes ||
+       op>NativeAdrenoInvalidate || op<NativeAdrenoClean)return kIOReturnBadArgument;
+    const size_t first=NativeAdrenoFirstIntersectingSpan(spans,count,offset);
     const size_t rangeEnd=offset+bytes;
-    for(size_t i=first;i<span_count_;++i) {
-        const auto &span=spans_[i];
+    for(size_t i=first;i<count;++i) {
+        const auto &span=spans[i];
         if(span.offset>=rangeEnd)break;
         const size_t begin=offset>span.offset?offset:span.offset;
         const size_t end=rangeEnd<span.offset+span.bytes?rangeEnd:span.offset+span.bytes;
@@ -613,4 +612,8 @@ IOReturn NativeAdrenoMemory::maintainImported(size_t offset,size_t bytes,NativeA
         if(status)return status;
     }
     return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoMemory::maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation op)
+{
+    return NativeAdrenoMaintainPhysicalSpans(spans_,span_count_,offset,bytes,op);
 }

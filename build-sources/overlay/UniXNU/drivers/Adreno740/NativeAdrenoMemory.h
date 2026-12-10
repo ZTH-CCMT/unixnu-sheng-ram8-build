@@ -14,6 +14,18 @@ struct NativeAdrenoSystemPages {IOBufferMemoryDescriptor *descriptor=nullptr;siz
     bool held() const {return descriptor || grant;}};
 class IOMemoryDescriptor;
 struct NativeAdrenoPhysicalSpan {uint64_t offset,physical,bytes;};
+/* Backing spans are stored in allocation order, with increasing logical offsets. */
+inline size_t NativeAdrenoFirstIntersectingSpan(const NativeAdrenoPhysicalSpan *spans,size_t count,size_t offset)
+{
+    size_t first=0;
+    while(first<count) {
+        const size_t mid=first+(count-first)/2;
+        const auto &span=spans[mid];
+        if(span.offset<=offset && span.bytes<=offset-span.offset)first=mid+1;
+        else count=mid;
+    }
+    return first;
+}
 struct NativeAdrenoCpuState {
     uint64_t tcr,ttbr0,ttbr1,sctlr;
     uint64_t kernel_page_bytes,kernel_map_page_bytes;
@@ -24,6 +36,8 @@ IOReturn NativeAdrenoMaintainOwnedPages(void *,size_t,NativeAdrenoCacheOperation
 /* The same over whole physical pages of DRAM, through the kernel's physical aperture: data cache lines are physically tagged, so this
  * reaches lines another task's mapping left (an imported IOSurface). Apple's sys_dcache_flush is only a DSB, so user space cannot. */
 IOReturn NativeAdrenoMaintainPhysicalPages(uint64_t physical,size_t bytes,NativeAdrenoCacheOperation);
+/* Batched multi-span physical cache maintenance: coalesces up to 64 pages (256 KiB) per DSB/preemption quantum across disjoint spans. */
+IOReturn NativeAdrenoMaintainPhysicalSpans(const NativeAdrenoPhysicalSpan *spans,size_t count,size_t offset,size_t bytes,NativeAdrenoCacheOperation);
 /* Every CPU mapping of the spans' pages becomes write-combined (true) or takes the default cacheable attribute again (false). */
 IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *,size_t count,bool write_combined);
 /* int-100 found a write-combined BO's page back at the default (cacheable) attribute with dirty IB lines: XNU's view machinery sets a page's
@@ -146,6 +160,9 @@ public:
      * to maintain them through, and the pool drops whatever a client's own view cached before the pages change hands. */
     bool holdsCpuLines(bool include_write_combined) const
     {return !grant_ && !(imported_ && owner_uncached_) && !(write_combined_ && !include_write_combined);}
+    /* Whether acquireDeviceWrites() will perform CPU cache invalidation on this backing. */
+    bool needsAcquireDeviceWrites() const
+    {return backed() && prepared_ && !quarantined_ && !grant_ && !(imported_ && owner_uncached_) && (!write_combined_ || imported_);}
     /* Whether reassertWriteCombined has pages to look at. */
     bool reassertable() const {return write_combined_ && span_count_ && !system_;}
     /* NativeAdrenoReassertWriteCombined over this object's pages; nothing for an object that is not write-combined, nor for system memory:

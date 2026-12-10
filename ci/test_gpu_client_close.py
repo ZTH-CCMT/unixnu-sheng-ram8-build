@@ -74,8 +74,19 @@ struct State {
     bool rows[4] = {false, false, true, false};
     unsigned closed = 0;
     Clock clock{};
+    bool retire_in_flight = false;
+    unsigned retire_sleeps = 0;
 };
 static State g{};
+static uint64_t native_adreno_retire_unlocked[4]{};
+void IOLockSleep(IOLock *lock, bool *batch, int) {
+    CHECK(lock->held && batch == &g.retire_in_flight && *batch);
+    IOLockUnlock(lock);
+    CHECK(!g.context->destroys && !g.submit->core->releases);
+    ++g.retire_sleeps;
+    *batch = false;
+    IOLockLock(lock);
+}
 static struct { unsigned closes; } native_adreno_metal_diag{};
 struct NativeAdrenoClientRecord { unsigned closes = 0, slot = 2; uint32_t peak_mib = 3; };
 static NativeAdrenoClientRecord record;
@@ -142,7 +153,7 @@ void Submit::retireOther(uint32_t fence)
 }
 IOReturn Context::destroyVm(Space *requested)
 {
-    CHECK(g.lock->held && requested == space && !g.submit->other_fence);
+    CHECK(g.lock->held && requested == space && !g.submit->other_fence && !g.retire_in_flight);
     ++destroys;
     return result;
 }
@@ -322,7 +333,14 @@ int main() {
         CHECK(f.submit.forgets == 3 && f.core.releases == 1 && f.context.destroys == 1);
         f.closed(17);
     }
-    std::puts("PASS close polls fences and tables outside the global lock, revalidates at the deadline and retries failed stages");
+    {
+        Fixture f;
+        g.retire_in_flight = true;
+        CHECK(f.client.clientClose() == kIOReturnSuccess);
+        CHECK(g.retire_sleeps == 1 && !g.retire_in_flight);
+        f.closed(17);
+    }
+    std::puts("PASS close waits for unlocked retirement, polls fences and tables outside the global lock, and retries failed stages");
 }
 """
 
@@ -332,7 +350,9 @@ def read_implementation(source):
     fields = text[text.index("    enum : uint8_t {CloseCore"):text.index("    bool handoffOnly_")]
     start = text.index("static constexpr uint32_t CloseFenceTimeoutUs")
     end = text.index("void AGXDeviceUserClient::free()", start)
-    return "struct AGXDeviceUserClient {\n" + fields + CLASS_FIELDS + text[start:end]
+    wait_start = text.index("static void waitRetireIdleLocked()")
+    wait_end = text.index("/* Bounded wait for caller-timed WaitFence paths", wait_start)
+    return text[wait_start:wait_end] + "struct AGXDeviceUserClient {\n" + fields + CLASS_FIELDS + text[start:end]
 
 
 def main():

@@ -76,6 +76,7 @@ harness = r'''
 #include <cstdio>
 #include <mutex>
 #include "NativeLatchSchedule.h"
+#include "NativeTimedPresent.h"
 #include "NativeSnapshotPin.h"
 #include "NativeScanReturn.h"
 #ifdef NDEBUG
@@ -115,6 +116,8 @@ struct NativeLegacyDisplay:OSObject {
     bool directOn=true,directBoot=false,bootSwitchPending=false,transferred=true;
     bool latchTimedOut=false,gopVsyncPll=true,latchCoarseWake=false,phase1=false;
     uint64_t latchStart=0,vsyncPllAnchor=0,latchCoarseOvershoots=0,lastConfirmedLatchUs=0;
+    native_timed_present::PeriodEstimator periodEst={};
+    uint64_t measuredPeriod=0,lastConfirmedLatchAbs=0;
     bool timedKickDeferred=false,rekick=false;
     OriginalLegacySwapRequest a{1},b{2};
     const OriginalLegacySwapRequest *head=&a,*latchRequest=&a,*stagedRequest=nullptr,*gpuRequest=nullptr;

@@ -67,7 +67,7 @@ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
 // [5] latch total (us, for the mean), [6] surfaces let go, [7] swaps that fell back to the copy, [8] flips back to the boot memory,
 // [9] swaps held back until the GPU had written the frame (the compositor submits the swap when the command buffer is scheduled), [10] total
 // and [11] longest wait (us), [12] waits that reached 250 ms, [13] waits of 8 ms or more (longer than a refresh at 120 Hz: the frame missed a flip).
-extern "C" {volatile uint32_t native_legacy_direct[14];}
+extern "C" {volatile uint32_t native_legacy_direct[14]; volatile uint64_t native_legacy_last_display_wait;}
 // Direct scanout v3 (40 u64, backward-compatible prefix [0..34] with v2):
 // [0]=3; [19..25] active confirmed intervals in units of period; [26..30] 5 paths;
 // [31] first confirmations; [32] rate changes; [33] invalid clock intervals;
@@ -733,6 +733,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // client queue (kLegacyVsyncClients) never changes while the sender walks it.
     IOTimerEventSource *vsyncTimer=nullptr;
     uint64_t vsyncInterval=0,vsyncNext=0,vsyncPllAnchor=0,vsyncPllMaxSlew=0;
+    uint64_t measuredPeriod=0,lastConfirmedLatchAbs=0;
+    native_timed_present::PeriodEstimator periodEst={};
     uint64_t latchLeadAbs=0,latchPollAbs=0;
     uint64_t latchCoarseSleeps=0,latchFinePolls=0,latchCoarseOvershoots=0;
     unsigned vsyncHz=0;
@@ -903,7 +905,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         uint64_t horizon=0;nanoseconds_to_absolutetime(1000000000ull,&horizon);
         const uint64_t nowCont=mach_continuous_time();
         const uint64_t nowAbs=mach_absolute_time();
-        const native_timed_present::Clock clock={nowAbs,nowCont,vsyncPllAnchor,vsyncInterval,horizon,validatedMachAt(request),false};
+        const uint64_t effPeriod=measuredPeriod?measuredPeriod:vsyncInterval;
+        const native_timed_present::Clock clock={nowAbs,nowCont,vsyncPllAnchor,effPeriod,horizon,validatedMachAt(request),false,measuredPeriod!=0};
         const auto d=native_timed_present::decide(requested,clock);
         if(native_timed_present::due(d))return false;
         timedKickDeferred=true;
@@ -1185,7 +1188,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             }
             fenceFor=nullptr;return true;
         }
-        if(!fenceSince) {fenceSince=mach_absolute_time();native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);}
+        if(!fenceSince) {fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);}
         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);
         if(ns>=250000000ull && !fenceSlow) {
             gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),2,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);
@@ -1390,7 +1393,16 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         if(late && !latchTimedOut)native_legacy_direct[3]=native_legacy_direct[3]+1;
 #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
-        if(!pending && latchRequest) {
+        if(latchRequest) {
+            if(!late && vsyncInterval) {
+                if(periodEst.observe(latchNow,lastConfirmedLatchAbs,vsyncInterval)) {
+                    measuredPeriod=periodEst.measured;
+                }
+                lastConfirmedLatchAbs=latchNow;
+            } else {
+                periodEst.spanCount=0;
+                lastConfirmedLatchAbs=0;
+            }
             uint64_t requested=0;
             memcpy(&requested,reinterpret_cast<const unsigned char *>(latchRequest)+kRequestSwapInfoA,sizeof(requested));
             const uint64_t nowCont=mach_continuous_time();
@@ -1398,6 +1410,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             const uint64_t shownCont=native_timed_present::continuousTime(latchNow,nowAbs,nowCont);
             const unsigned bin=native_timed_present::lagBin(requested,shownCont,vsyncInterval);
             __atomic_fetch_add(&native_legacy_frame_lag[bin],1u,__ATOMIC_RELAXED);
+        } else {
+            periodEst.spanCount=0;
+            lastConfirmedLatchAbs=0;
         }
 #endif
         if(phase1) {
@@ -1597,7 +1612,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     void stopVsync() {
         if(latchTimer)latchTimer->cancelTimeout();
-        vsyncPllAnchor=0;latchCoarseWake=false;
+        vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
         if(!vsyncTimer)return;
         vsyncTimer->cancelTimeout();
         if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(vsyncTimer);
@@ -2076,7 +2091,7 @@ public:
         transferred=false;gpuBypass=true;kickSwapQueue();
     }
     // Hands the pending head to the unchanged family's completion. Leaves transferred alone: the callers decide when the next frame may go.
-    uint64_t pendingSwapTime;   // no initializer: IOKit objects are zero-allocated
+    uint64_t pendingSwapTime;    // no initializer: IOKit objects are zero-allocated
     bool retireSwap(const OriginalLegacySwapRequest *request,bool force,uint64_t confirmedTime=0) {
         if(!retireEnabled && !force)return false;
         if(!activateOnlyPendingSwap(request))return false;
@@ -2148,6 +2163,7 @@ public:
         clearFenceWait();clearRetirement();
         if(latchRequest && phase1){Phase1Write update;obsInc(4);}
         latchRequest=nullptr;pendingE1={};
+        periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
         clearStaged();for(auto &tk:takenSwaps)tk={};scanReturn.reset();snapshotPin.cancelPendingWork();
         for(unsigned i=0;i<8;++i)if(validated[i])removeValidated(validated[i]);
         gpuRequest=nullptr;transferred=(pendingSlot>=0 || bootSwitchPending || gpuCopyBusy());pendingSwapTime=0;timedKickDeferred=false;

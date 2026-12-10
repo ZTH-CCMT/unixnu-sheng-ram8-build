@@ -1,10 +1,10 @@
 name: UniXNU sheng iPadOS 27 RAM 8 GiB
-run-name: "iPadOS 27 GPU QoS #84"
+run-name: "iPadOS 27 GPU KMD and display"
 
 on:
   workflow_dispatch:
   push:
-    branches: [ram8-gpu-community-update-20261210]
+    branches: [ram8-gpu-community-kmd-display-20261210]
 
 permissions:
   contents: read
@@ -119,7 +119,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: gpu-qos84-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          name: gpu-kmd-display-failure-${{ github.run_id }}-${{ github.run_attempt }}
           path: build-failure-logs/
           if-no-files-found: warn
           retention-days: 7
@@ -141,7 +141,7 @@ jobs:
       - name: Upload verified generic boot handoff
         uses: actions/upload-artifact@v4
         with:
-          name: os27-ram8-gpu-qos84-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          name: os27-ram8-gpu-kmd-display-handoff-${{ github.run_id }}-${{ github.run_attempt }}
           path: os27-ram8-handoff/
           include-hidden-files: true
           if-no-files-found: error
