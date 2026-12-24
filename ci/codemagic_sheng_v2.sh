@@ -5,6 +5,7 @@ cd "$CM_BUILD_DIR"
 top="$CM_BUILD_DIR/.unixnu-build"
 sources="$CM_BUILD_DIR/build-sources/v2"
 export GIT_TERMINAL_PROMPT=0
+export UNIXNU_RUST_TOOLCHAIN=1.98.0
 export PYTHONDONTWRITEBYTECODE=1
 
 check_runner() {
@@ -15,6 +16,7 @@ check_runner() {
     xcrun --sdk macosx --show-sdk-version
     df -h "$CM_BUILD_DIR"
     python3 -c 'import hashlib, tomllib; assert hasattr(hashlib, "file_digest")'
+    python3 -m unittest discover -b -s ci -p 'test_cm_*.py'
     printf '%s\n' 'int unixnu_sdk_probe;' | xcrun --sdk iphoneos clang \
         -target arm64e-apple-ios27.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
         -x c -c -o /dev/null -
@@ -33,23 +35,13 @@ checkout() {
     fi
 }
 
-prepare() {
-    mkdir -p "$top"
-    checkout UniXNU UniXNU/UniXNU
-    checkout device UniXNU/UniXNU-sheng
-    checkout UniXNU-sm8550-common UniXNU/UniXNU-sm8550-common
-    checkout uefi-sheng UniXNU/uefi-sheng
-    checkout NativeMetal UniXNU/NativeMetal
-    python3 ci/materialize.py --top "$top" --sources "$sources"
-    python3 ci/sheng_v2.py --top "$top" --check
-    python3 "$top/device/drivers/ShengHidInput/test_touch_send.py"
-    python3 "$top/device/drivers/ShengHidInput/test_touch_timer.py"
-    python3 -m unittest discover -s "$top/UniXNU/kits/XnuPrelink" -p 'test_*.py'
+dependencies() {
+    brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd openssl@3 glslang
+    "$(brew --prefix rustup)/bin/rustup" toolchain install "$UNIXNU_RUST_TOOLCHAIN" --profile minimal --component rust-src
 }
 
-build() {
-    local tools="$top/tools" archive llvm name status rustup_bin
-    brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd openssl@3 glslang
+ipsw_tool() {
+    local tools="$top/tools" archive
     mkdir -p "$tools" "$top/uefi-toolchain"
     archive="$tools/ipsw_3.1.745_macOS_arm64_extras.tar.gz"
     curl --fail --silent --show-error --location --retry 3 --output "$archive" \
@@ -57,7 +49,10 @@ build() {
     printf '%s  %s\n' dbc517ec63a1f9e0f77dcbd2638525d049ee99f3a936278c9176b4c87dcc1c45 "$archive" \
         | shasum -a 256 -c -
     tar -xzf "$archive" -C "$tools" ipsw
+}
 
+build() {
+    local tools="$top/tools" llvm name status rustup_bin
     # Leave Xcode clang on PATH. UEFI selects its cross-tools with CLANG_BIN.
     llvm="$(brew --prefix llvm)/bin"
     export CLANG_BIN="$top/uefi-toolchain/"
@@ -70,16 +65,14 @@ build() {
     rustup_bin="$(brew --prefix rustup)/bin"
     export PATH="$tools:$rustup_bin:$HOME/.cargo/bin:$(brew --prefix bison)/bin:$PATH"
     ipsw version
-    export UNIXNU_RUST_TOOLCHAIN=1.98.0
-    rustup toolchain install "$UNIXNU_RUST_TOOLCHAIN" --profile minimal --component rust-src
     cargo "+$UNIXNU_RUST_TOOLCHAIN" --version
     JOBS=$(sysctl -n hw.logicalcpu)
     export JOBS
     export CARGO_BUILD_JOBS="$JOBS"
     export CMAKE_BUILD_PARALLEL_LEVEL="$JOBS"
     echo "Native build parallelism: $JOBS logical CPUs"
-    if python3 ci/sheng_v2.py --top "$top"; then
-        (cd "$top/os27-ram8-handoff" && zip -0 -q -r "$CM_BUILD_DIR/os27-ram8-sheng-v2-handoff.zip" .)
+    if python3 ci/cm_fast.py build; then
+        echo "Generic handoff ready"
     else
         status=$?
         python3 ci/report_build_failure.py "$top" || true
@@ -89,7 +82,10 @@ build() {
 
 case "$1" in
     runner) check_runner ;;
-    prepare) prepare ;;
+    checkout) checkout "$2" "$3" ;;
+    dependencies) dependencies ;;
+    ipsw-tool) ipsw_tool ;;
+    prepare) python3 ci/cm_fast.py prepare ;;
     build) build ;;
     *) exit 2 ;;
 esac

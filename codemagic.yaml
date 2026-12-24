@@ -1,19 +1,23 @@
 workflows:
   unixnu-sheng-v2-codemagic:
-    name: "UniXNU #63 - iPadOS 27 NativeMetal V2 + Community Touch"
+    name: "UniXNU #63 FAST - iPadOS 27 NativeMetal V2 + Community Touch"
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
       xcode: "26.6"
       vars:
         HOMEBREW_NO_AUTO_UPDATE: "1"
+    cache:
+      cache_paths:
+        - ~/Library/Caches/unixnu-sheng-v2
     scripts:
       - name: Check the ARM64 macOS runner and iPhoneOS SDK
         script: bash ci/codemagic_sheng_v2.sh runner
-      - name: Prepare pinned v2 sources and run touch regressions
+      - name: Prepare sources, tools and downloads in parallel and run regressions
         script: bash ci/codemagic_sheng_v2.sh prepare
       - name: Build iPadOS 27 with NativeMetal and package the generic handoff
         script: bash ci/codemagic_sheng_v2.sh build
     artifacts:
       - os27-ram8-sheng-v2-handoff.zip
       - .unixnu-build/build-failure-logs/**/*.log
+      - .unixnu-build/timings.jsonl
