@@ -83,6 +83,8 @@ def main():
               '--local-module', f'soc:sm8550={top / "UniXNU-sm8550-common"}',
               '--data-ramdisk', seed)
     if args.check:
+        from check_sheng_display_link import check as check_display_imports
+        check_display_imports(top)
         run(sys.executable, '-B', core / 'unixnu', 'release', '-D', device, *common,
             '--check', '--no-deps', cwd=core, env=env)
         return

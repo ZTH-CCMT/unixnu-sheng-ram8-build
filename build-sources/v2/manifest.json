@@ -75,7 +75,7 @@
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
-      "sha256": "123184df05ab61401c243ac734f18216ad8572009a2b79f78b781b140f6dbb52",
+      "sha256": "86f47a7dc4f355e9d75012597a261d75b2af0c82e4f8a618ec83c3ad23fbe45d",
       "before_sha256": "95e1773873604046f6bcc67a495f790e0ba4c74458f58d3918c73f71fce32fc3"
     },
     "device/drivers/ShengHidInput/test_touch_timer.py": {
@@ -89,6 +89,42 @@
       "path": "package/ShengDpu9Backend.cpp",
       "sha256": "2c5e3669758c2096911ecb41edb0d14885f088ca209508dea06b1d23dca2a345",
       "before_sha256": "a267b0b42133ab6b176d945a71a510476e709f19e8f5c2fc3a19ae2a07493d4f"
+    },
+    "device/package/LegacyDisplayProbe.cpp": {
+      "repository": "device",
+      "path": "package/LegacyDisplayProbe.cpp",
+      "sha256": "f22c3c013e620bc66cd68f5ac788254f5b7997906f0471c6d1da540d551a1a76",
+      "before_sha256": "a6ba9872169de8cf7feb2d8ef645b0fd992bc1c1d3b99876982882f212faf1f5"
+    },
+    "device/package/ShengDp.cpp": {
+      "repository": "device",
+      "path": "package/ShengDp.cpp",
+      "sha256": "70c6ab11a4da9987dbf679a8e237bab5311ffb5ca1bd3f460e38e5f47ef6e6cc",
+      "before_sha256": "9ebddc68b572ff4b35517f871894c13906b66e40f893778d67536a39ccc754ce"
+    },
+    "device/package/BootDiagExport.c": {
+      "repository": "device",
+      "path": "package/BootDiagExport.c",
+      "sha256": "02e173d1caeb3b037e55d04a326cbe529de860c3058ad1378e7260384ec5f300",
+      "before_sha256": "2c38f3504a1aebdd33497e6b82108e67154355281d43a5a3b812f09093dfde1d"
+    },
+    "device/package/ShengAls.c": {
+      "repository": "device",
+      "path": "package/ShengAls.c",
+      "sha256": "a9cf7dac9d53998122e2c3c27740add8bc8d7408f41907bdc92a1e7f2dbfd653",
+      "before_sha256": "e0765f17d64b7c9cc16ffb61915b3c2ffec098dfda3f279bd35dd8ae5968a05a"
+    },
+    "device/scripts/check-qsh-als-host.py": {
+      "repository": "device",
+      "path": "scripts/check-qsh-als-host.py",
+      "sha256": "cec79b90afcd0a00045dc7c52695bcdd78a676f60fbc826909da5c09d80bf29d",
+      "before_sha256": "5abec4c708f38d5ba45aa714019092d90bfb727896ecbaf831734eceb16e42f4"
+    },
+    "device/package/tests/qsh_als_host.c": {
+      "repository": "device",
+      "path": "package/tests/qsh_als_host.c",
+      "sha256": "b870c7c9128329cbf59d66dd96f1329f9720d43b8125ae754454570dcede3d22",
+      "before_sha256": "8d550aea544c51e9cddf0b3145edad7ad80735eb23acab3f288ecdd60b401a2e"
     }
   }
 }
