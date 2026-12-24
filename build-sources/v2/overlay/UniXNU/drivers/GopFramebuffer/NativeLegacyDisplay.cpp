@@ -328,6 +328,9 @@ extern "C" bool native_dpu_retain_ubwc_companion(uint64_t anchor_pa,IOMemoryDesc
 extern "C" bool native_dpu_query_ubwc_surface(uint64_t anchor_pa,uint32_t *out_total_bytes,
     uint32_t *out_pixel_offset,uint32_t *out_pixel_pitch,uint32_t *out_flag_pitch) __attribute__((weak_import));
 extern "C" bool native_dpu_ubwc_companion_matches(uint64_t anchor_pa,const IOMemoryDescriptor *comp_desc,bool cur_active) __attribute__((weak_import));
+// 24A446 lacks these optional providers. A weak_import can still require an
+// arm64e kernel relocation. Keep the ordinary surface and backlight paths.
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
 // Optional weak IOSurface planar & attribute bindings for YUV NV12/P010 direct scanout.
 extern "C" uint64_t native_legacy_surface_plane_offset(OSObject *,uint32_t) __attribute__((weak_import));
 extern "C" uint64_t native_legacy_surface_plane_stride(OSObject *,uint32_t) __attribute__((weak_import));
@@ -340,6 +343,7 @@ extern "C" OSObject *native_legacy_surface_copy_value(OSObject *,const char *,ui
 extern "C" IOReturn qcom_dsi_backlight_set_level(int32_t level_q16) __attribute__((weak_import));
 extern "C" IOReturn sheng_backlight_set_level(int32_t level_q16) __attribute__((weak_import));
 extern "C" IOReturn qcom_dsi_backlight_set_nits(int32_t nits_q16) __attribute__((weak_import));
+#endif
 // Panel power/blank state exported for TouchProbe: 0 = panel on, 1 = panel off or blanked.
 extern "C" {volatile uint32_t native_legacy_panel_off=0;}
 static bool gPanelBlanked=false;
@@ -417,10 +421,14 @@ static inline bool nativeBgra(uint32_t format,uint32_t planes) {
 static inline bool nativeHalf(uint32_t format,uint32_t planes) {return format==0x52476841 && !planes;}
 static inline bool nativeScanoutFormat(uint32_t format,uint32_t planes) {return nativeBgra(format,planes) || nativeHalf(format,planes);}
 static inline bool nativeYuvPlaneBindingsPresent() {
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
     return &native_legacy_surface_plane_offset && &native_legacy_surface_plane_stride &&
            &native_legacy_surface_plane_width && &native_legacy_surface_plane_height &&
            &native_legacy_surface_plane_element && &native_legacy_surface_plane_size &&
            &native_legacy_surface_copy_value;
+#else
+    return false;
+#endif
 }
 static inline bool nativeDirectRgbFormat(uint32_t format,uint32_t planes,bool allow10Bit,bool allowFp16) {
     return nativeBgra(format,planes) ||
@@ -430,17 +438,20 @@ static inline bool nativeDirectRgbFormat(uint32_t format,uint32_t planes,bool al
 // Matches caihong padSurfaceStride: single-plane '&BGA' may carry its true row stride on plane 0.
 static inline uint64_t nativeSurfaceStride(OSObject *surface) {
     if(!surface)return 0u;
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
     if(&native_legacy_surface_plane_stride &&
        native_legacy_surface_format(surface)==0x26424741u &&
        native_legacy_surface_planes(surface)==1u) {
         const uint64_t pb=native_legacy_surface_plane_stride(surface,0u);
         if(pb)return pb;
     }
+#endif
     return native_legacy_surface_stride(surface);
 }
 static inline uint8_t nativeReadSurfaceTransfer(OSObject *surface,uint32_t format,uint32_t halfMode) {
     if(!surface || format==native_dpu::kFmtBgra8 || format==0x26424741u)return 0u;
     uint8_t tr=(format==native_dpu::kFmtRgba16f && halfMode!=NGP_RGBA16F_ENCODED)?1u:0u;
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
     if(&native_legacy_surface_copy_value) {
         uint32_t seed=0u;
         if(OSObject *attr=native_legacy_surface_copy_value(surface,"TransferFunction",&seed)) {
@@ -453,9 +464,11 @@ static inline uint8_t nativeReadSurfaceTransfer(OSObject *surface,uint32_t forma
             attr->release();
         }
     }
+#endif
     return tr;
 }
 static bool nativeReadSurfaceVideo(OSObject *surface,uint32_t format,const native_dpu::Geometry &geom,native_dpu::VideoInfo &video) {
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
     if(!nativeYuvPlaneBindingsPresent() || !surface || native_legacy_surface_planes(surface)!=2u)return false;
     IOMemoryDescriptor *mem=native_legacy_surface_descriptor(surface);
     if(!mem || !mem->metaCast("IOMemoryDescriptor"))return false;
@@ -505,6 +518,10 @@ static bool nativeReadSurfaceVideo(OSObject *surface,uint32_t format,const nativ
     if(!native_dpu::validateVideo(format,geom,planes,bytes,matrix,video))return false;
     video.transfer=transfer;
     return true;
+#else
+    (void)surface;(void)format;(void)geom;(void)video;
+    return false;
+#endif
 }
 // One byte per positive half bit pattern (32768); negative values and NaNs give 0, values of 1.0 and above 255.
 static uint8_t *halfTable() {
@@ -2597,6 +2614,7 @@ public:
         }
     }
     IOReturn setProperties(OSObject *properties) override {
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
         if(OSDictionary *dict=OSDynamicCast(OSDictionary,properties)) {
             if(OSNumber *lvl=OSDynamicCast(OSNumber,dict->getObject("IOMFBBrightnessLevel"))) {
                 const int32_t raw=static_cast<int32_t>(lvl->unsigned32BitValue());
@@ -2607,6 +2625,7 @@ public:
                 if(dict->getCount()==1)return kIOReturnSuccess;
             }
         }
+#endif
         return IOMobileFramebufferLegacy::setProperties(properties);
     }
     bool startDisplay(IOService *provider) {
