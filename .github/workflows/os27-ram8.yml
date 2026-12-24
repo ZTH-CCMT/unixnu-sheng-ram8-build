@@ -1,10 +1,10 @@
 name: UniXNU sheng iPadOS 27 RAM 8 GiB
-run-name: "iPadOS 27 GPU KMD and display"
+run-name: "iPadOS 27 NativeMetal v2 + community touch"
 
 on:
   workflow_dispatch:
   push:
-    branches: [ram8-gpu-community-kmd-display-20261210]
+    branches: [ram8-sheng-v2-20261224]
 
 permissions:
   contents: read
@@ -17,6 +17,8 @@ jobs:
   build:
     runs-on: macos-26
     timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,81 +27,115 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: db32481cd5f17c98244a1f96eb00e41753e09987
+          ref: 0c125dcbc14713d484c1af0867b30b2981103e51
           path: UniXNU
           submodules: recursive
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU-sheng
-          ref: c7a034617b94e4f0826b8eb70db6bc612e1aa093
+          ref: 0e33453f1a01647f4acf2e2f952d574bc87af08d
           path: device
           submodules: recursive
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/uefi-sheng
-          ref: 66421cb7bb5694843aec8de1ca3d1de4c20cca38
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
           path: uefi-sheng
-          submodules: recursive
+          submodules: false
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU-sm8550-common
-          ref: 97665e28578483082b674e8375a8fa65f4cf49cf
+          ref: e595ea04228e89752c1081a75bdcdbc513c473d9
           path: UniXNU-sm8550-common
           persist-credentials: false
-      - name: Apply verified local source overlay
-        run: |
-          python3 pipeline/ci/select_gpu_revisions.py --top "$GITHUB_WORKSPACE"
-          python3 pipeline/ci/materialize.py --top "$GITHUB_WORKSPACE"
-          python3 pipeline/ci/check_text_fixup_profiles.py --top "$GITHUB_WORKSPACE"
-          python3 -B -m unittest discover -s UniXNU/kits/XnuPrelink -p 'test_*.py'
-          python3 pipeline/ci/check_adreno_preemption.py UniXNU/drivers/Adreno740
-          python3 pipeline/ci/test_fetch_adreno_inputs.py
-          python3 device/scripts/check-bluetooth-platform.py
-          python3 device/scripts/extract-files.py --section Keyboard
-      - name: Check touch timeline with the XNU queue macro
-        run: |
-          printf '%s\n' '#define enqueue(queue, elt) enqueue_tail(queue, elt)' '#include "TouchReportTimeline.h"' |
-            xcrun clang++ -std=c++17 -fsyntax-only -x c++ -I device/package -I device/drivers/ShengNovatekTouch -
-      - name: Check the QuartzCore framebuffer patch
-        run: python3 pipeline/ci/test_quartzcore_framebuffer_patch.py
-      - name: Check integrated GPU and display lifetimes
-        run: |
-          python3 pipeline/ci/test_gpu_client_close.py
-          python3 pipeline/ci/test_metal_resource_wait.py
-          python3 UniXNU/drivers/GopFramebuffer/Test/check-integration-safety.py
-      - name: Check Metal frontend before the expensive native build
-        run: python3 pipeline/ci/check_metal_frontend.py --top "$GITHUB_WORKSPACE"
-      - name: Install author build dependencies
-        run: |
-          brew install dtc llvm lld cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef
-          top="$GITHUB_WORKSPACE"
-          # Use the same ARM64 extras release as the working GitHub runner.
-          tools="$top/tools"
-          mkdir -p "$tools"
-          archive="$tools/ipsw_3.1.745_macOS_arm64_extras.tar.gz"
-          curl --fail --show-error --silent --location --retry 3 --output "$archive" \
-            https://github.com/blacktop/ipsw/releases/download/v3.1.745/ipsw_3.1.745_macOS_arm64_extras.tar.gz
-          printf '%s  %s\n' dbc517ec63a1f9e0f77dcbd2638525d049ee99f3a936278c9176b4c87dcc1c45 "$archive" \
-            | shasum -a 256 -c -
-          tar -xzf "$archive" -C "$tools" ipsw
-          export PATH="$tools:$(brew --prefix rustup)/bin:$HOME/.cargo/bin:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$(brew --prefix bison)/bin:$PATH"
-          ipsw version
-          rustup toolchain install 1.98.0 --profile minimal --component rust-src
-          cargo +1.98.0 --version
-          printf '%s\n' "$tools" "$(brew --prefix rustup)/bin" "$HOME/.cargo/bin" "$(brew --prefix llvm)/bin" "$(brew --prefix lld)/bin" "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-      - name: Identify GPU cache inputs
-        id: gpu-key
-        run: |
-          key=$(python3 pipeline/ci/gpu_cache_key.py)
-          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
-      - name: Cache base GPU addon
-        uses: actions/cache@v4
+      - uses: actions/checkout@v4
         with:
-          path: .cache/ios27-gpu
-          key: ${{ steps.gpu-key.outputs.key }}
+          repository: UniXNU/NativeMetal
+          ref: 349bfcfeed21fd55cd4c430c852b0ff76539a725
+          path: NativeMetal
+          persist-credentials: false
+      - name: Select upstream source set and resolve iPadOS 27
+        run: |
+          python3 -B pipeline/ci/materialize.py --top "$GITHUB_WORKSPACE" --sources pipeline/build-sources/v2
+          python3 -B pipeline/ci/sheng_v2.py --top "$GITHUB_WORKSPACE" --check
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: tools
+        run: |
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          export PATH="$(brew --prefix rustup)/bin:$PATH"
+          echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+          # Fail fast, naming the tool, before building.
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw unifdef zstd; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
+      - name: Test input handoff and failed releases
+        run: |
+          python3 -B device/drivers/ShengHidInput/test_touch_send.py
+          python3 -B device/drivers/ShengHidInput/test_touch_timer.py
+          python3 -B -m unittest discover -s UniXNU/kits/XnuPrelink -p 'test_*.py'
+      - uses: actions/cache@v4
+        with:
+          path: UniXNU/.cache/apple-auth-deps
+          key: sheng-24A446-apple-auth-v013-mbedtls362
       - name: Cache encrypted iPadOS system image
         uses: actions/cache@v4
         with:
@@ -111,7 +147,7 @@ jobs:
         id: native
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 pipeline/ci/native_build.py --top "$GITHUB_WORKSPACE" --gpu-cache "$GITHUB_WORKSPACE/.cache/ios27-gpu"
+        run: python3 pipeline/ci/sheng_v2.py --top "$GITHUB_WORKSPACE"
       - name: Preserve complete failure logs and print first compiler errors
         if: failure()
         run: python3 pipeline/ci/report_build_failure.py "$GITHUB_WORKSPACE"
@@ -119,29 +155,14 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: gpu-kmd-display-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-v2-failure-${{ github.run_id }}-${{ github.run_attempt }}
           path: build-failure-logs/
           if-no-files-found: warn
           retention-days: 7
-      - name: Report kernel linker and prelink geometry
-        if: always()
-        env:
-          NATIVE_OUTCOME: ${{ steps.native.outcome }}
-        run: |
-          build=UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27
-          log="$build/logs/kernel.log"
-          if [ "$NATIVE_OUTCOME" = failure ] && [ -f "$log" ]; then
-            sed -n '/^Undefined symbols for architecture/,/^ld: symbol(s) not found/p' "$log"
-          fi
-          native="$build/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
-          cache=UniXNU/out/ipsw/24A446/kernelcache.decompressed
-          if [ -f "$native" ] && [ -f "$cache" ]; then
-            python3 -B pipeline/ci/prelink_budget.py UniXNU device/board.toml "$cache" "$native"
-          fi
       - name: Upload verified generic boot handoff
         uses: actions/upload-artifact@v4
         with:
-          name: os27-ram8-gpu-kmd-display-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          name: os27-ram8-sheng-v2-handoff-${{ github.run_id }}-${{ github.run_attempt }}
           path: os27-ram8-handoff/
           include-hidden-files: true
           if-no-files-found: error

@@ -1,0 +1,94 @@
+{
+  "schema": "unixnu.sheng.ram8.source-overlay.v1",
+  "base_pins": {
+    "UniXNU": "0c125dcbc14713d484c1af0867b30b2981103e51",
+    "device": "0e33453f1a01647f4acf2e2f952d574bc87af08d",
+    "UniXNU-sm8550-common": "e595ea04228e89752c1081a75bdcdbc513c473d9",
+    "uefi-sheng": "f8cd5789f33614fabee0901fbb512b050efbaa58",
+    "NativeMetal": "349bfcfeed21fd55cd4c430c852b0ff76539a725",
+    "UniXNU/drivers/Adreno740": "0bd6c5e4528833401bd635224862c3f111587866",
+    "UniXNU/drivers/AdrenoMetal": "a28c12ee2abee7ad6297c43f54a2629a6c3c33d1",
+    "UniXNU/drivers/AppleKeyStoreState": "f08daaacce161c5eb462c5fc29fc3aded248e1a9",
+    "UniXNU/drivers/ArmCpu": "13a27d44b1693cfe9073af6ab6264f8a307eccf7",
+    "UniXNU/drivers/ArmDTPlatform": "8491e9868afb0571385a875a9c1a4cb3f0dadd18",
+    "UniXNU/drivers/ArmVirtPlatform": "d1423a8bceac4be0478a93d9173587111c040084",
+    "UniXNU/drivers/DarwinBoot": "28bf7aead2e1aa5db8433c58db5d3c9bad8bc71d",
+    "UniXNU/drivers/GopFramebuffer": "06b3fbf5d403ccf80c6b7395333945b3e47aa37a",
+    "UniXNU/drivers/NativeIOA2Audio": "b96ef3d69b65cd8a63dbb682481dc4711539c235",
+    "UniXNU/drivers/NativeMetal": "7b8620cbd28a257d87d67d1ce3298dd4ad7f8911",
+    "UniXNU/drivers/QcomBaseband": "22109ca67af785d751fa671517085ed6903aa885",
+    "UniXNU/drivers/QcomGeniSpi": "d73c35bae52f2404477c352239920ca5df8fba01",
+    "UniXNU/drivers/QcomSdx70Baseband": "d9af5fa67daa0610aaed5bac454368c83d170ce0",
+    "UniXNU/drivers/RamBlock": "847e7207056bd9d2b93543b43cc272fdf6ebf57d",
+    "UniXNU/drivers/SoftwareAES": "f0a748968973a1eb865d431e358cf1be902dbb11",
+    "UniXNU/drivers/VirtioMmioBlock": "4e1013eb8c45077b57f8d38d61b389fe899ea1c3",
+    "UniXNU/drivers/VirtioMmioConsole": "70253216890b2afcaa6333948726f896f84fc757",
+    "UniXNU/kits/AdrenoFirmware": "20ad3d7aca14bd46aecab6335c780f5413fa054b",
+    "UniXNU/kits/AdrenoPM4": "282606b528b2595bc4274ea7490b62b323f35a5f",
+    "UniXNU/kits/AirNir": "69ae6f36124e8fa941351dfc6667f7293d95d797",
+    "UniXNU/kits/ArmSmmu4K": "caa70b01196ddc4c19f464076478aece48e1e389",
+    "UniXNU/kits/VerifiedRoot": "974f043d0c71ba2e60331483a41c6c6d35274ee3",
+    "UniXNU/kits/XnuPrelink": "0ac4483f0ae82dda136c6fb831e43ddeb7924c30",
+    "device/drivers/Ath12kWifi": "aa9a1b024ffb5ca782fda6a4f43c23e32f5383af",
+    "device/drivers/QcaBluetooth": "2e10ce0cb3282d24ba511dc3ac11b9d108ec2073",
+    "device/drivers/QcomCamera": "e84684dd850a3c9e4bd5dd3c1ed680af861c92af",
+    "device/drivers/QcomDwc3": "61dec8a73bf578217fca406339cb4948a5466fa8",
+    "device/drivers/QcomIris": "d037ff989b174053979275f0cb444811fa397c86",
+    "device/drivers/ShengHidInput": "57ad33add7ec79c129c0c657307e009c2f09ff3a",
+    "device/drivers/ShengNovatekTouch": "3a7a0be1334fbebaea5081400e2d5481de4a26b4",
+    "device/drivers/ShengPreflight": "9cfc8d2c8d77f2008ba228fa6eff83d2c7ab7fd2",
+    "device/drivers/ShengUfs": "d9cdb02ce0f9a601224612cbbc791dc71c101801"
+  },
+  "data": {
+    "path": "data/data.dbr",
+    "sha256": "e1bfa6971ef9fe6a27b53474c509cd518325459484230daf7f679642a04323b3",
+    "bytes": 1220736,
+    "logical_bytes": 230854492160,
+    "generic_cloud_seed_run": 41767751331,
+    "contains_live_device_data": false
+  },
+  "files": {
+    "device/board.toml": {
+      "repository": "device",
+      "path": "board.toml",
+      "sha256": "1bfcdd2a16e083b8194624496ce8dcc12ab80b79c88d6a4a6b106aa27e7d9d64",
+      "before_sha256": "64a76ec8329ddbe16e17f055e49a060a95559a4a9830fdd2ebddb31ff8be989e"
+    },
+    "device/drivers/ShengUfs/RootLayout.h": {
+      "repository": "device/drivers/ShengUfs",
+      "path": "RootLayout.h",
+      "sha256": "385ccd6f5b1f6f1477e1f54c79f19531103f85ecdc422e17e89958b04ca15a85",
+      "before_sha256": "a188e7886917d5b8e02f6e7dbab648f5b6ca798584557f1216f5abfcdde67ea9"
+    },
+    "device/drivers/ShengHidInput/NativeHidInput.cpp": {
+      "repository": "device/drivers/ShengHidInput",
+      "path": "NativeHidInput.cpp",
+      "sha256": "527021dad5494b34a84b9b835045ca60022ac9d15c06a49bbb92c8d0b4af13ed",
+      "before_sha256": "aeb7577dacdc5a6de9ed06af3841ee052b707e2a4143de737d8fac1607fee345"
+    },
+    "device/drivers/ShengHidInput/test_touch_send.py": {
+      "repository": "device/drivers/ShengHidInput",
+      "path": "test_touch_send.py",
+      "sha256": "a9e62cfcc106fa16bfb167d483cdd6580cb389fbf90834306be9b7aae62356d1",
+      "before_sha256": "cefc1e702854d64fef08287cc3baef1faea315bfe5dcb3ad4424967a472af68f"
+    },
+    "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
+      "repository": "UniXNU/drivers/GopFramebuffer",
+      "path": "NativeLegacyDisplay.cpp",
+      "sha256": "123184df05ab61401c243ac734f18216ad8572009a2b79f78b781b140f6dbb52",
+      "before_sha256": "95e1773873604046f6bcc67a495f790e0ba4c74458f58d3918c73f71fce32fc3"
+    },
+    "device/drivers/ShengHidInput/test_touch_timer.py": {
+      "repository": "device/drivers/ShengHidInput",
+      "path": "test_touch_timer.py",
+      "sha256": "938840b4eafad96c65b451c52faea843f290b23e117296e742375057963f8f5e",
+      "before_sha256": null
+    },
+    "device/package/ShengDpu9Backend.cpp": {
+      "repository": "device",
+      "path": "package/ShengDpu9Backend.cpp",
+      "sha256": "2c5e3669758c2096911ecb41edb0d14885f088ca209508dea06b1d23dca2a345",
+      "before_sha256": "a267b0b42133ab6b176d945a71a510476e709f19e8f5c2fc3a19ae2a07493d4f"
+    }
+  }
+}

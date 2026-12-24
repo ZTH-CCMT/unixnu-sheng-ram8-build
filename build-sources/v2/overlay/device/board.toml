@@ -1,0 +1,428 @@
+"schema_version" = 2
+
+["board"]
+"name" = "sheng"
+"soc" = "SM8550"
+"description" = "Xiaomi Pad 6S Pro"
+"kit" = "sheng"
+"soc_source" = "sm8550"
+"os_profile" = "ipados-27.0.1-24A446"
+
+["arch"]
+# Default 16 KiB CPU + 4 KiB GPU hybrid mode for sheng (4 KiB CPU stays optional via *_4k_defconfig).
+"page_size" = 16384
+
+
+["userdata"]
+"first_lba" = 3094592
+"last_lba" = 64007162
+"lba_bytes" = 4096
+
+
+["kernel"]
+"defconfig" = "sheng_ipados27_defconfig"
+"archives" = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "component:ShengUfs",
+  "component:RamBlock",
+  "fetch-sheng-dts.py",
+  "fetch-adreno-inputs.py",
+  "prepare-sheng-gmu.py",
+  "prepare-sheng-gpu-smmu.py",
+  "prepare-sheng-gmu-votes.py",
+  "component:Adreno740",
+  "build-adreno740-kits.py",
+  "build-adreno740-accelerator.py",
+  "component:AppleKeyStoreState",
+  "build-gop-legacy-display-27.py",
+  "build-fileset-release-reference.py --tree . --lto",
+]
+"config_fragments" = ["arch:configs/common.config", "os:configs/ipados.config"]
+"patch_series" = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
+
+["kernel"."embedded_components"]
+# Compiled against the 24A446/26C5035r ABI inside build-gop-legacy-display-27.py.
+"ShengHidInput" = "build-gop-legacy-display-27.py"
+"NativeIOA2Audio" = "build-gop-legacy-display-27.py"
+
+
+["firmware"]
+"config" = "sheng"
+"dsc" = "Platforms/Xiaomi/shengPkg/sheng.dsc"
+"fd" = "Build/shengPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+"preflight" = ["scripts/fetch-sheng-dts.py", "scripts/download-sheng-firmware.py", "scripts/extract-sheng-firmware.py --delete-archive", "scripts/import-sheng-uefi.py", "scripts/check-sheng.py"]
+"submodules" = ["Common/Mu", "Common/Mu_OEM_Sample", "Silicium-ACPI", "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl"]
+"patches" = ["Resources/MuPatches/Gic-Spurious.patch"]
+"packages" = ["{uefi}", "{uefi}/Platforms/Xiaomi", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Silicium-ACPI", "{uefi}/Silicium-ACPI/Platforms/Xiaomi", "{uefi}/Silicium-ACPI/Silicon/Qualcomm"]
+
+["firmware"."image"]
+# The official fastboot archive the firmware inputs are extracted from (download-sheng-firmware.py,
+# extract-sheng-firmware.py); the archive itself is deleted after the extraction.
+"url" = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS3.0.305.0.WNXMIXM/sheng_global_images_OS3.0.305.0.WNXMIXM_20260914.0000.00_16.0_global_31450b6677.tgz"
+"sha256" = "c6259e1c8dd89b5b16d086cbdda5d21083c2ca445dd4cde4c8917139f490c7ed"
+"md5" = "31450b6677d9e46edc4937c3f797c51d"
+"bytes" = 7609308281
+
+["firmware"."defines"]
+"ENABLE_SECUREBOOT" = "1"
+"DEVICE_MODEL" = "sheng"
+"MEMORY_PROTECTION" = "TRUE"
+"SHIP_MODE" = "FALSE"
+"BUILDID_STRING" = "sheng-research"
+"SHENG_BOOT_GUARD" = "1"
+
+
+
+["payload"]
+"volume" = "SHENGESP"
+"size_mib" = 176
+"root_policies" = "{tree}/build/sheng-source-storage/root-policies.bin"
+"loader" = "firmware"
+"title" = "Boot"
+"dram_size" = "0x80000000"
+"skip_setup_tool" = "scripts/seed-data-skip-setup.py"
+"panic_screen" = true
+"kernel_args" = ["-v", "serial=3", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0", "native-source-storage=1", "native-ufs-root=1", "offline-mobile-graphics-load=1", "offline-mobile-graphics-client=1", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "offline-legacy-phase=4", "offline-key-events=1", "aks=1", "aks-sls=3", "offline-hid-input=1", "offline-hid-home=1", "touch=4", "touch-hid=1", "buttons=1", "keyboard=1", "log=1", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "data-persist=2", "adsp=2", "audio=12", "wifi=5", "bluetooth=1", "backlight=1", "cpufreq=4", "gpu-power=9", "gpu-metal=1", "fb-gpu=1", "fb-bgra=1", "dpu-scanout=2", "no-lc=1", "vsync=120", "vsync-fixed=1", "gpu-dcvs=1", "disable-watchdogd=1", "lite=1", "gpu-addon=1", "usb=1", "appsync=1"]
+
+[payload.runtime]
+tool = "scripts/build-boot-runtime.py"
+target = "ios27"
+build = "24A446"
+gpu_backend = "native"
+data_gib = 215
+skip_setup = true
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+wallpapers = ["ipados27", "ipados27-floating"]
+# iPadOS 27 uses pure-kernel NativeIOA2Audio (IOAudio2Device); no userspace audio HAL or HAL mount patch.
+wifi_tool = "scripts/build-wifi-userspace.py"
+wifi_target = "ios27"
+wifi_launchd_cache = true
+# Device firmware the board extracted (proprietary-files.txt), staged as data under the addon's firmware/ prefix.
+firmware_tools = ["scripts/stage-video-firmware.py"]
+wifi_bin_prefix = "wifi-bin"
+bluetooth_tool = "scripts/build-bluetooth-userspace.py"
+bluetooth_target = "ios27"
+appsync = true
+apple_auth_compat = true
+
+[payload.runtime.launchd_job_environment."com.apple.iconservices.iconservicesagent"]
+FORCE_SOFTWARE_RENDERER = "0"
+CI_ENABLE_METAL_GPU = "0"
+
+["payload"."install"]
+"title" = "Install and boot"
+"confirm" = "ERASE all iPadOS user data and install again?"
+"confirm_titles" = ["Erase Data, skip Hello, boot", "Erase Data, show Hello, boot"]
+"confirm_args" = ["data-reset=1", "data-reset=2"]
+
+["payload"."adt"]
+"chip_id" = "8142"
+"owned_memory_size" = "0x200000000"
+"packed_data_ramdisk" = true
+"persistent_data" = true
+"unique_chip_id" = "required"
+
+
+
+["bootimg"]
+"dtb" = "build/sheng/sheng.dtb"
+"dtb_node" = [{ "path" = "/reserved-memory/splash_region", "props" = [{ "name" = "label", "type" = "s", "value" = "cont_splash_region" }, { "name" = "reg", "type" = "x", "value" = ["0x0", "0xb8000000", "0x0", "0x2b00000"] }] }]
+
+["bootimg"."image"]
+header_version = 4
+embed_ramdisk_in_kernel = true
+ramdisk_compression = "uefi-chunks"
+ramdisk_max_bytes = 199229440
+
+
+["device_tree"]
+"source" = "device:dts/sheng.dts"
+"include_dirs" = ["soc:dts"]
+
+
+["components"]
+"include" = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "XnuPrelink",
+  "DarwinBoot",
+  "ShengPreflight",
+  "ShengUfs",
+  "VerifiedRoot",
+  "RamBlock",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "Adreno740",
+  "NativeMetal",
+  "NativeIOA2Audio",
+  "QcomIris",
+  "QcaBluetooth",
+  "Ath12kWifi",
+  "QcomDwc3",
+  "QcomGeniSpi",
+  "ShengHidInput",
+  "ShengNovatekTouch",
+]
+
+
+["adt"]
+
+["adt"."product"]
+
+["adt"."product"."string"]
+"model" = "J120AP"
+# The chip's name: XNU's machdep.cpu.brand_string, and "Chip" in macOS's About page and System Information. A name only: hw.cpufamily stays
+# unknown, so that nothing takes this for an Apple chip with Apple's instructions.
+"product-soc-name" = "Snapdragon 8 Gen 2"
+"artwork-display-gamut" = "sRGB"
+
+
+["adt"."product"."u32"]
+"thin-bezel" = 1
+
+
+
+["adt"."defaults"]
+
+["adt"."defaults"."u32"]
+"sleep-disabled" = 1
+# No Apple PMGR or SEP: report a virtual platform, so AMFI does not wait for an ApplePMGRNub.
+"vmm-present" = 1
+# The kernel is built with CONFIG_VNODES=1024 (xsmall), so desiredvnodes clips to 1024; the desktop keeps about 1950 vnodes live and
+# vnode jetsam then kills daemons several times a second. XNU reads this value before it clips.
+# 32768 saves ~110-180 MiB wired while staying well above desktop ~2k-30k active vnodes.
+"kern.maxvnodes" = 32768
+
+
+
+["adt"."chosen"."u32"]
+# This SoC has no CTRR: kernel text stays writable by hardware, which XNU must be told (iBoot writes this on Apple SoCs).
+"kernel-ctrr-to-be-enabled" = 0
+
+["adt"."buttons"]
+
+["adt"."buttons"."string"]
+"compatible" = "buttons"
+"device_type" = "buttons"
+
+
+["adt"."buttons"."strings"]
+"button-names" = ["hold", "voldown", "volup"]
+
+
+["adt"."buttons"."u32"]
+"home-button-type" = 2
+
+
+["package"]
+"unixnu" = "../UniXNU"
+
+["package"."defconfig"]
+"macos-27.3-26C5035r" = "sheng_macos_defconfig"
+"ipados-27.0.1-24A446" = "sheng_ipados27_defconfig"
+"ipados-26.5.2-23F84" = "sheng_ipados26_defconfig"
+"ipados-17.7.11-21H461" = "sheng_defconfig"
+
+["os_overrides"."ipados-17.7.11-21H461"."components"]
+"include" = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "ShengUfs", "VirtioMmioBlock", "RamBlock", "Adreno740", "AdrenoMetal", "GopFramebuffer", "ShengHidInput", "ShengNovatekTouch", "QcomGeniSpi", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "ShengPreflight", "AirNir", "Ath12kWifi"]
+
+["os_overrides"."ipados-17.7.11-21H461"."kernel"]
+"archives" = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "component:SoftwareAES", "build-software-aes-bindings.py", "component:ShengUfs", "component:VirtioMmioBlock", "component:RamBlock", "build-virtio-mmio-bindings.py --component RamBlock --directory build/ram-block", "build-virtio-mmio-bindings.py --component VirtioMmioBlock", "build-mockfs-fixture.py", "build-sheng-platform-power.py", "build-boot-progress.py", "build-libpthread-kernel.py", "component:Adreno740", "build-adreno740-kits.py", "build-adreno740-accelerator.py", "component:ShengHidInput", "component:AppleKeyStoreState", "build-gop-legacy-display.py"]
+"config_fragments" = ["arch:configs/common.config", "soc:configs/sm8550.config", "os:configs/ipados.config"]
+"defconfig" = "sheng_defconfig"
+"patch_series" = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+
+["os_overrides"."ipados-17.7.11-21H461"."payload"]
+"kernel_args" = ["-v", "serial=3", "debug=0x14e", "kt_fixed_zones=120", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "offline-hid-home=1", "offline-hid-input=1", "offline-legacy-phase=4", "offline-mobile-graphics-client=1", "offline-mobile-graphics-load=1", "offline-apfs-load=1", "boot-progress=2", "-apfs_shared_datavolume", "offline-key-events=1", "native-ufs-root=1", "pmgr=2", "disable-watchdogd=1", "lite=1", "boot-ui-focus4=SpringBoard", "smp=1", "cpufreq=4", "touch=4", "aks=1", "gpu-power=9", "gpu-metal=1", "fb-gpu=1", "banner=0", "gpu-dcvs=1", "gpu-addon=1", "armcpu-spi-ipi=1", "-no_slto_panic", "ml-timeout-lock-panic-scale=40", "touch-hid=1", "data-persist=2", "staged-apps=1", "buttons=1", "backlight=1", "wifi=5", "vsync=120"]
+"size_mib" = 208
+
+["os_overrides"."ipados-17.7.11-21H461"."payload"."adt"]
+"root_match_volume_uuid" = "04769D26-2CA0-4825-B443-E2E5F88300F2"
+
+
+["os_overrides"."ipados-17.7.11-21H461"]
+"remove" = ["payload.root_policies", "payload.runtime", "kernel.prelink.roots", "kernel.embedded_components"]
+
+["os_overrides"."ipados-26.5.2-23F84"."components"]
+"include" = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "ShengUfs", "VirtioMmioBlock", "RamBlock", "Adreno740", "AdrenoMetal", "GopFramebuffer", "ShengHidInput", "ShengNovatekTouch", "QcomGeniSpi", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "ShengPreflight", "AirNir", "Ath12kWifi"]
+
+["os_overrides"."ipados-26.5.2-23F84"."kernel"]
+"archives" = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "component:SoftwareAES", "build-software-aes-bindings.py", "component:ShengUfs", "component:VirtioMmioBlock", "component:RamBlock", "build-virtio-mmio-bindings.py --component RamBlock --directory build/ram-block", "build-virtio-mmio-bindings.py --component VirtioMmioBlock", "build-mockfs-fixture.py", "build-sheng-platform-power.py", "build-boot-progress.py", "build-libpthread-kernel.py", "component:Adreno740", "build-adreno740-kits.py", "build-adreno740-accelerator.py", "component:ShengHidInput", "component:AppleKeyStoreState", "build-gop-legacy-display.py"]
+"config_fragments" = ["arch:configs/common.config", "soc:configs/sm8550.config", "os:configs/ipados.config"]
+"defconfig" = "sheng_ipados26_defconfig"
+
+["os_overrides"."ipados-26.5.2-23F84"."payload"]
+"kernel_args" = ["-v", "serial=3", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic"]
+"size_mib" = 208
+
+["os_overrides"."ipados-26.5.2-23F84"."payload"."adt"]
+"root_match_volume_uuid" = "04769D26-2CA0-4825-B443-E2E5F88300F2"
+
+["os_overrides"."ipados-26.5.2-23F84"]
+"remove" = ["payload.install", "payload.root_policies", "payload.runtime", "kernel.prelink.roots", "kernel.embedded_components"]
+
+["os_overrides"."ipados-27.0.1-24A446"."kernel"."prelink"]
+# The iPadOS 27 profile's roots plus the USB device and host stacks. Host mode reaches AppleOnboardSerial and AppleSMC only through a metaclass in an
+# OSDynamicCast, and they bring Skywalk, RTBuddy and more: left out, that cast finds nothing.
+"roots" = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleAudioClockLibs", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleIISController", "com.apple.driver.AppleM2ScalerCSCDriver", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.ApplePMGR", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOAVFamily", "com.apple.iokit.IOAudio2Family", "com.apple.iokit.IOCECFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOHDCPFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOSlowAdaptiveClockingFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily", "com.apple.iokit.IOHIDEventDriver", "com.apple.iokit.IOUSBDeviceFamily", "com.apple.driver.AppleUSBXDCI", "com.apple.driver.AppleUSBDeviceMux", "com.apple.iokit.IOUSBHostFamily", "com.apple.driver.usb.AppleUSBXHCI", "com.apple.driver.usb.AppleUSBHub", "com.apple.driver.usb.AppleUSBHostCompositeDevice", "com.apple.driver.usb.IOUSBHostHIDDevice", "com.apple.iokit.IOUSBMassStorageDriver", "com.apple.iokit.IOSCSIArchitectureModelFamily", "com.apple.iokit.IOSCSIBlockCommandsDevice", "!com.apple.driver.AppleOnboardSerial", "!com.apple.driver.AppleSMC"]
+
+["os_overrides"."macos-27.3-26C5035r"."kernel"]
+"defconfig" = "sheng_macos_defconfig"
+"config_fragments" = ["arch:configs/common.config", "os:configs/macos.config"]
+"archives" = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "component:ShengUfs",
+  "component:RamBlock",
+  "fetch-sheng-dts.py",
+  "fetch-adreno-inputs.py",
+  "prepare-sheng-gmu.py",
+  "prepare-sheng-gpu-smmu.py",
+  "prepare-sheng-gmu-votes.py",
+  "component:Adreno740",
+  "build-adreno740-kits.py",
+  "build-adreno740-accelerator.py",
+  "component:AppleKeyStoreState",
+  "build-gop-legacy-display-27.py",
+]
+
+["os_overrides"."macos-27.3-26C5035r"."kernel"."embedded_components"]
+# SoftwareAES and ShengHidInput are compiled against the 26C5035r fixtures inside build-gop-legacy-display-27.py.
+"ShengHidInput" = "build-gop-legacy-display-27.py"
+"SoftwareAES" = "build-gop-legacy-display-27.py"
+
+["os_overrides"."macos-27.3-26C5035r"."payload"]
+"timeout" = 1
+# The macOS kernel collection, Data seed, and GPU addon (NativeMetal direct Adreno 740 Metal plugin, zlib-compressed).
+# iPadOS 17 and 26 images boot on this device with 208 MiB.
+"size_mib" = 256
+# GPU: NativeMetal is the mainline direct Adreno 740 Metal frontend (AIR -> NIR -> ir3 -> PM4); pass --gpu-backend m2v
+# for the deprecated fallback. fb-bgra=1 presents 8-bit BGRA for direct DPU 9.0 scanout (dpu-scanout=2), and fb-gpu=1
+# hands frames to the GPU copy path when direct scanout cannot take them.
+# macOS runtime: storage, display, HID, USB, CPU, GPU, Mode B Dolby DAP audio + mic, Wi-Fi, Bluetooth, and
+# FPC1020 fingerprint. AppSync and the launchd watchdog policy (lite) are iPadOS only.
+# The macOS-only kernel switches (timebase-user, cs-lazy, keyboard-lone, armcpu-edge, boot-payload-release, thermal,
+# thermal-level, board-clock, acm_fastsim, vmm-hide) are built-in arguments of package/BootWatchdogPolicy.c so this
+# command line stays under the 1000-byte limit; name=0 here overrides any built-in switch.
+# vm_compression_limit=163840 caps the in-core compressor pool at 2.5 GiB on 16 KiB CPU pages (163840 * 16 KiB).
+# aks-sls=3 enables AppleKeyStoreState soft screen-lock and selector 43 handling on both iPadOS 27 and macOS 27.3.
+# aks-data-identity=2 generates and persists a unique AKS identity in /private/var/.unixnu-aks-identity-v1 on first boot.
+# aks-keybag=1 enables the dual-slot pure-integer software keybag (/private/var/.unixnu-aks-keybag-v1) on macOS 27.3.
+# dpu-vblank=1 enables hardware DPU INTF_1 VBlank IRQ (GIC SPI 83) for direct scanout pacing on macOS 27.3.
+# Multi-layer DPU 9.0 scanout (up to 4 layers, SmartDMA, QSEED4, YUV/10-bit/FP16, UBWC 4.0) is enabled by default
+# via ShengDpu9Backend ABI v2 (kCapDefaultMultiLayer); pass dpu-layers=1 as a single-layer fallback.
+# dp=3 enables USB-C DisplayPort Alt-Mode external display (DPU 9.0 CTL_1/DMA4-5/INTF_0 with UBWC 4.0 and INTF_0 VSync IRQ).
+"kernel_args" = ["debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0", "native-source-storage=1", "native-ufs-root=1", "offline-mobile-graphics-load=1", "offline-mobile-graphics-client=1", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=2", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-phase=4", "offline-key-events=1", "aks=1", "aks-sls=3", "aks-data-identity=2", "aks-keybag=1", "offline-hid-input=1", "offline-hid-home=1", "touch=4", "touch-hid=1", "touch-split=1", "buttons=1", "keyboard=1", "log=1", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "data-persist=2", "backlight=1", "cpufreq=4", "dpu-scanout=2", "dpu-ubwc=2", "dpu-vblank=1", "dp=3", "no-lc=1", "vsync=120", "vsync-fixed=1", "usb=1", "adsp=2", "audio=4", "wifi=5", "apfs-boot-shim=1", "ethernet=1", "bluetooth=1", "awdl=1", "als=2", "fb-half=2", "gpu-power=9", "gpu-metal=1", "fb-gpu=1", "fb-bgra=1", "gpu-dcvs=1", "gpu-addon=1", "timebase-hz=24000000", "ca-triple-buffer=1", "uefi-watchdog=1", "vm_compression_limit=163840", "ci-mps=0", "fingerprint=1"]
+
+# Signed-text fixups applied when each page passes code-signing validation:
+# 1. QuartzCore IOMFBDisplay::framebuffer_pixel_format (26C5035r dyld_shared_cache_arm64e.03 +0x5de1134): keep 8-bit BGRA
+#    instead of 'RGhA' while CADeviceIsVirtualized is set (vmm-present).
+# 2. QuartzCore IOMFBDisplay::clone_update (26C5035r dyld_shared_cache_arm64e.03 +0x5dfde50): clear virtualized bit 0x1000
+#    so Metal GPU cloning runs during AirPlay Screen Mirroring.
+# 3. appstoreagent MacLaunchServicesCatalog (26C5035r fat +0x6d3388): scan @"/System/Volumes/Data" so installed Mac App Store
+#    apps are recognized across separate APFS containers.
+# 4. AppPredictionClient +[ATXAppDisplayIdentifiers supportsAppWithRecord:] (26C5035r dyld_shared_cache_arm64e.11 +0x7389ac4):
+#    redirect URLByStandardizingPath to URLByResolvingSymlinksInPath so firmlinked user apps and Safari appear in Apps.app.
+"text_fixups" = [
+  "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
+  "dyld_shared_cache_arm64e.03,5dfde50,c332082a,e303162a",
+  "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
+  "dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294",
+]
+
+["os_overrides"."macos-27.3-26C5035r"."payload"."install"]
+"title" = "Initialize macOS Data and boot"
+"confirm" = "Erase macOS Data and initialize it from this installation seed?"
+"confirm_titles" = ["Initialize Data and boot"]
+"confirm_args" = ["data-reset=1"]
+
+["os_overrides"."macos-27.3-26C5035r"."payload"."adt"]
+# T6050, the chip of Mac17,11.
+"chip_id" = "6050"
+# Universal 6 GiB bootstrap window spanning the high bank (works on 8/12/16 GiB units).
+# DarwinBoot lists holes and firmware reservations so XNU skips them when creating VM pages.
+"owned_memory_size" = "0x180000000"
+"owned_memory_excluded_ranges" = 64
+# DarwinBoot records where the payload RAM disk and the entry's initrd buffer lie in the firmware's memory map
+# (sysctl kern.boot_payload_memory).
+"loader_inputs" = true
+# XNU adopts the low bank through DarwinBoot's free-range table. Keep the
+# fixed <4 GiB DMA buffers outside the VM allocator (16 KiB / 64 KiB aligned):
+#   0xd0000000..0xd000ffff (64 KiB): AudioProbe ADSP period buffer
+#   0xd0010000..0xd0013fff (16 KiB): ShengDisplayStandby Dual-DSI CMD DMA
+#   0xd0020000..0xd0023fff (16 KiB): ShengFastRpc metadata page
+#   0xd0030000..0xd006ffff (256 KiB): ShengFastRpc listener heap
+"owned_memory_outside_ranges" = 64
+"owned_memory_outside_reserved" = ["0xd0000000:0x70000"]
+
+["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]
+"target" = "macos27"
+"build" = "26C5035r"
+# Direct Adreno 740 Metal plugin (NativeMetal mainline, macos27 build) staged to /Library/GPUBundles.
+# Pass --gpu-backend m2v (or UNIXNU_GPU_BACKEND=m2v) for the deprecated metal2vulkan fallback.
+"gpu_addon" = true
+"gpu_backend" = "native"
+"fingerprint" = true
+# The macOS seed keeps the Data template's owners, so it is made as root (runtime.py prints the command).
+"data_seed_tool" = "scripts/make-macos-data-seed.py"
+"skip_setup" = true
+# The persistent Data store sits below the 1 GiB log reserve at the end of userdata and must clear the root image
+# (16.4 GiB with OS, SystemOS, App and their .vroot tables). 215 GiB overlapped it by 36 MiB; 210 GiB leaves 5 GiB.
+"data_gib" = 210
+# The owner apfs_boot_util for the read-only root container (launchd mount-phase-1/2), with apfs-boot-shim=1.
+"boot_shims" = true
+# Mode B Stock Dolby DAP + CS35L43 HALO DSP audio server plug-in in /Library/Audio/Plug-Ins/HAL (Library/ files of addon).
+"audio_tool" = "scripts/build-sheng-audio-hal.py"
+"audio_target" = "arm64e-apple-macos27.0"
+# The WiFi supplicant runs from /private/var/ngpu/bin; its job is a plist of /Library/LaunchDaemons (no launchd cache merge).
+"wifi_target" = "macos27"
+# Bluetooth: the patched daemon and BlueTool in the addon's sbin (shown over /usr/sbin), the capability library in its lib.
+"bluetooth_target" = "macos27"
+"wifi_bin_prefix" = "bin"
+"firmware_tools" = ["scripts/stage-video-firmware.py", "scripts/stage-devauth-firmware.py"]
+
+["os_overrides"."macos-27.3-26C5035r"]
+"remove" = [
+  "payload.skip_setup_tool",
+  "payload.runtime.wallpapers",
+  "payload.runtime.wifi_launchd_cache",
+  "payload.runtime.appsync",
+  "payload.runtime.apple_auth_compat",
+  "payload.runtime.launchd_job_environment",
+  "kernel.embedded_components.NativeIOA2Audio",
+]
+
+["os_overrides"."macos-27.3-26C5035r"."components"]
+"include" = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "XnuPrelink",
+  "DarwinBoot",
+  "ShengPreflight",
+  "ShengUfs",
+  "VerifiedRoot",
+  "RamBlock",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "SoftwareAES",
+  "Adreno740",
+  "NativeMetal",
+  "QcomIris",
+  "QcaBluetooth",
+  "Ath12kWifi",
+  "QcomDwc3",
+  "QcomGeniSpi",
+  "ShengHidInput",
+  "ShengNovatekTouch",
+]
+
+["os_overrides"."macos-27.3-26C5035r"."bootimg"]
+"template" = false
+"max_image_bytes" = 202375168

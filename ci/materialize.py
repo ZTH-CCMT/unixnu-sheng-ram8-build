@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 
 STAGE = Path(__file__).resolve().parents[1]
-LOCK = STAGE / 'build-sources/manifest.json'
 
 
 def digest(data):
@@ -21,9 +20,11 @@ def git(repo, *args, check=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--top', type=Path, required=True)
+    parser.add_argument('--sources', type=Path, default=STAGE / 'build-sources')
     args = parser.parse_args()
     top = args.top.resolve()
-    lock = json.loads(LOCK.read_bytes())
+    lock_path = args.sources / 'manifest.json'
+    lock = json.loads(lock_path.read_bytes())
     data = lock['data']
     if digest((STAGE / data['path']).read_bytes()) != data['sha256']:
         raise SystemExit('Original generic Data seed does not match its lock')
@@ -39,7 +40,7 @@ def main():
         target = top / spec['repository'] / spec['path']
         if target != top / key:
             raise SystemExit(f'{key}: inconsistent source destination')
-        content = (STAGE / 'build-sources/overlay' / key).read_bytes()
+        content = (args.sources / 'overlay' / key).read_bytes()
         if digest(content) != spec['sha256']:
             raise SystemExit(f'{key}: overlay file hash differs')
         before = digest(target.read_bytes()) if target.is_file() else None
@@ -68,7 +69,7 @@ def main():
             raise SystemExit(f'{target.relative_to(top)}: write-back differs')
     receipt = {
         'status': 'verified',
-        'source_lock_sha256': digest(LOCK.read_bytes()),
+        'source_lock_sha256': digest(lock_path.read_bytes()),
         'seed_sha256': data['sha256'],
         'overlaid_files': len(writes),
         'base_pins': lock['base_pins'],
