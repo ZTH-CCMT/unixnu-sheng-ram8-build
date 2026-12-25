@@ -20,6 +20,7 @@
 #include <pexpert/pexpert.h>
 #include "AppsSmmuLock.h"
 #include "TouchScanSync.h"
+#include "TouchContactExpiry.h"
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/pwr_mgt/RootDomain.h>
 #endif
@@ -907,7 +908,15 @@ static void touchThread(void *, wait_result_t) {
         if (!armTouchIrq(*s)) {fail(11, -6); break;}
         TouchScanSync modes;
         unsigned busErrors = 0, badHeaders = 0, badMatrices = 0;
-        uint64_t contactDeadline = 0, contactTimeout = 0, auxCooldown = 0;
+        TouchContactExpiry contacts;
+        nvt_contact out[NVT_SLOTS];
+        uint64_t contactTimeout = 0, auxCooldown = 0;
+        // A failed firmware load or scan start can leave the controller with no
+        // interrupts. Bound recovery independently of incoming panel events.
+        constexpr unsigned backoffMs[] = {100, 250, 500};
+        unsigned retries = 0;
+        uint64_t retryDue = 0;
+        bool recoveryPending = false, retryPaused = false;
         nanoseconds_to_absolutetime(100000000ull, &contactTimeout);
         nanoseconds_to_absolutetime(500000000ull, &auxCooldown);
         const auto afterMs = [](unsigned ms) {
@@ -916,17 +925,16 @@ static void touchThread(void *, wait_result_t) {
             return mach_absolute_time() + delta;
         };
         const auto expireContact = [&]() {
-            if (!contactDeadline || mach_absolute_time() < contactDeadline) return;
-            contactDeadline = 0;
-            // An unobserved finger must not survive as a match in the core.
-            // Keep a known-good baseline even after losing the interrupt stream.
-            nvt_touch_cancel_all(s->core);
-            if (hadContacts && !gScriptedDown) publish(0, kNoContacts);
-            hadContacts = false;
-            native_touch_contacts = 0;
+            if (!contacts.deadline()) return;
+            const int remaining = contacts.expire(*s->core, mach_absolute_time(), out);
+            if (remaining < 0) return;
+            if (hadContacts && !gScriptedDown) publish(static_cast<unsigned>(remaining), out);
+            hadContacts = remaining > 0;
+            native_touch_contacts = static_cast<uint32_t>(remaining);
+            if (remaining) {native_touch_last_x = out[0].x; native_touch_last_y = out[0].y;}
         };
         const auto restoreScan = [&](bool reload) {
-            contactDeadline = 0;
+            contacts.reset();
             if (hadContacts) {
                 publish(0, kNoContacts);
                 hadContacts = false;
@@ -941,7 +949,15 @@ static void touchThread(void *, wait_result_t) {
             lastCounter = 0xffffffffu;
             busErrors = badHeaders = badMatrices = 0;
             modes = TouchScanSync{};
-            if (!rc) modes.begin(TouchScanSync::Finger, 0x04, 0, afterMs);
+            recoveryPending = rc != 0;
+            retryDue = 0;
+            retryPaused = false;
+            if (!rc) {
+                retries = 0;
+                modes.begin(TouchScanSync::Finger, 0x04, 0, afterMs);
+            } else if (retries < sizeof(backoffMs) / sizeof(backoffMs[0])) {
+                retryDue = afterMs(backoffMs[retries++]);
+            }
             nvt_touch_reset(s->core);
             touch_doze_contact(&doze, mach_absolute_time());
             IOLog("sheng touch: scan recovery reload=%u rc=%d\n", unsigned(reload), rc);
@@ -954,7 +970,7 @@ static void touchThread(void *, wait_result_t) {
             // No periodic poll. Recheck the work bit after arming the waiter so
             // an edge arriving between the first check and sleep is not lost.
             if (!__atomic_load_n(&gTouchWork, __ATOMIC_ACQUIRE)) {
-                const uint64_t due = modes.deadline(contactDeadline);
+                const uint64_t due = recoveryPending ? retryDue : modes.deadline(contacts.deadline());
                 const wait_result_t result = due ?
                     assert_wait_deadline((event_t)&gTouchWork, THREAD_UNINT, due) :
                     assert_wait((event_t)&gTouchWork, THREAD_UNINT);
@@ -966,11 +982,25 @@ static void touchThread(void *, wait_result_t) {
             }
             const uint32_t work = __atomic_exchange_n(&gTouchWork, 0u, __ATOMIC_ACQ_REL);
             expireContact();
+            if (recoveryPending && !(work & TouchDisplayWake)) {
+                // Discard stale IRQs and defer mode changes until a successful
+                // restart. A closed cover or dark panel pauses, rather than
+                // consumes, the next attempt. Exhaustion waits for display wake.
+                if (retryPaused || (retryDue && touchTicks() >= retryDue)) {
+                    if (touchResting()) {
+                        retryPaused = true;
+                        retryDue = 0;
+                    } else if (!restoreScan(true) && (rd32(s->tlmmIrq.va, 4) & 1)) {
+                        queueTouchWork(TouchFrameReady);
+                    }
+                }
+                continue;
+            }
             if (work & TouchDisplayWake) {
                 native_touch_wake_diag[0] = native_touch_wake_diag[0] + 1;
                 IOSleep(30);
                 struct nvt_fw_info winfo = {};
-                const bool firmware = !nvt_get_fw_info(&s->chip, &winfo) && winfo.fw_ver;
+                const bool firmware = !recoveryPending && !nvt_get_fw_info(&s->chip, &winfo) && winfo.fw_ver;
                 touch_wake_peek peeks[TOUCH_WAKE_PEEKS] = {};
                 for (unsigned i = 0; firmware && i < TOUCH_WAKE_PEEKS; ++i) {
                     uint8_t pk[NVT_THP_PEEK_LEN];
@@ -981,12 +1011,14 @@ static void touchThread(void *, wait_result_t) {
                 native_touch_wake_diag[5] = winfo.fw_ver;
                 if (!touch_wake_scan_live(firmware, peeks, TOUCH_WAKE_PEEKS)) {
                     native_touch_wake_diag[2] = native_touch_wake_diag[2] + 1;
+                    retries = 0;
                     native_touch_wake_diag[4] = static_cast<uint32_t>(restoreScan(true));
                     // A reload can leave a stale TLMM latch behind.
                     if (gTouchPin) {
                         gTouchPin[0xc / 4] = 0;
                         __asm__ volatile("dsb sy" ::: "memory");
                     }
+                    if (recoveryPending) continue;
                 } else {
                     native_touch_wake_diag[1] = native_touch_wake_diag[1] + 1;
                     modes.wake();
@@ -997,11 +1029,12 @@ static void touchThread(void *, wait_result_t) {
             const auto lidAction = touch_lid_feed_step(&lidFeed, touchResting());
             if (lidAction == TouchLidLift) {
                 publish(0, kNoContacts);
-                contactDeadline = 0;
+                contacts.reset();
                 modes.auxRun = 0;
                 hadContacts = false;
                 native_touch_contacts = 0;
             } else if (lidAction == TouchLidRebuild) {
+                contacts.reset();
                 nvt_touch_rebuild(s->core, NVT_REBUILD_LID);
                 native_touch_filter[1] = native_touch_filter[1] + 1;
                 lastCounter = 0xffffffffu;
@@ -1085,7 +1118,8 @@ static void touchThread(void *, wait_result_t) {
                 if (mn < 0 || mx > 25000) {++s->bad; ++badMatrices; break;}
                 badMatrices = 0;
                 native_touch_valid = native_touch_valid + 1;
-                struct nvt_contact out[NVT_SLOTS];
+                // A slow SPI read may have crossed a per-finger deadline.
+                expireContact();
                 native_touch_loop_step = 6;
                 const auto merges = s->core->merges;
                 const unsigned long healed = s->core->rebuilds[NVT_REBUILD_HEAL];
@@ -1116,7 +1150,7 @@ static void touchThread(void *, wait_result_t) {
                 native_touch_frames = native_touch_frames + 1;
                 if (__atomic_load_n(&native_touch_snapshot_request, __ATOMIC_ACQUIRE)) takeDiagSnapshot(*s->core, matrix, type, n);
                 if (n > 0 || gScriptedDown) touch_doze_contact(&doze, mach_absolute_time());
-                if (n >= 0) contactDeadline = n > 0 ? doze.last_contact + contactTimeout : 0;
+                contacts.observe(*s->core, out, n, doze.last_contact, contactTimeout);
                 if (n > 0 || (n == 0 && !gScriptedDown)) {
                     native_touch_contacts = static_cast<uint32_t>(n);
                     if (n > 0) {native_touch_last_x = out[0].x; native_touch_last_y = out[0].y;}

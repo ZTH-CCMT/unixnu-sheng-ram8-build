@@ -117,6 +117,9 @@ int nvt_get_fw_info(struct nvt_chip *c, struct nvt_fw_info *info);
 struct nvt_custom_cmd {uint8_t cmd, attempts; uint16_t value;};
 int nvt_custom_cmd_begin(struct nvt_custom_cmd *state, uint8_t cmd, uint16_t value);
 int nvt_custom_cmd_step(struct nvt_chip *c, struct nvt_custom_cmd *state);
+// For an obsolete command already written: consume only the remaining ACK
+// polls, with the same deadline and attempt budget. Never reissue the write.
+int nvt_custom_cmd_drain(struct nvt_chip *c, struct nvt_custom_cmd *state);
 int nvt_set_custom_cmd(struct nvt_chip *c, uint8_t cmd, uint16_t value);
 int nvt_set_charger_mode(struct nvt_chip *c, int supplied);
 int nvt_set_doze_delay(struct nvt_chip *c, uint16_t value);

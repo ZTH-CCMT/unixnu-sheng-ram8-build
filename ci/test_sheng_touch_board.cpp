@@ -17,18 +17,21 @@ extern "C" {
 }
 #if !BASELINE
 #include "TouchScanSync.h"
+#include "TouchContactExpiry.h"
 #endif
 
 using event_t = void *;
 using wait_result_t = int;
 enum {THREAD_UNINT, THREAD_AWAKENED, THREAD_WAITING, THREAD_CONTINUE_NULL};
 enum {TouchFrameReady=1, TouchDisplayWake=2, TouchPowerChanged=4, TouchLidChanged=8, TouchReport=16};
-enum Kind {Base, Down, Empty, Aux, Bad, Repeat, Closed, Open, Power, BusError, Wake};
+enum Kind {Base, Down, Empty, Aux, Bad, Repeat, Closed, Open, Power, BusError, Wake, BusyMailbox, Residue};
 struct Input {uint64_t at; Kind kind;};
 struct Write {uint64_t at; unsigned cmd; unsigned value;};
 static std::vector<Input> inputs;
 static std::vector<Write> writes;
 static std::vector<uint64_t> downs, lifts;
+static std::vector<uint64_t> reloadTimes, startTimes;
+static unsigned failLoads, failStarts;
 static uint64_t now, deadline, lastTouchIrq;
 static unsigned ix, stalls, restarts, reloads, counter, ackBusy, acks, sleeps, waits;
 static bool lid, failedBus, gScriptedDown;
@@ -98,6 +101,7 @@ static void synth(Kind kind) {
         values[k]+=1200;
         for (int off:{-1,1,60,-60}) values[k+off]+=450;
     }
+    if (kind==Residue) values[26*60+30]+=250;
     if (kind==Bad) values[0]=26000;
     memcpy(raw+NVT_THP_MATRIX_OFFSET,values,sizeof values);
 }
@@ -116,6 +120,7 @@ static void thread_block(int) {
     switch (e.kind) {
     case Closed: case Open: lid=e.kind==Closed; queueTouchWork(TouchLidChanged);break;
     case Power:gTouchCharger=1;queueTouchWork(TouchPowerChanged);break;
+    case BusyMailbox:ackBusy=acks+10;break;
     case Wake:queueTouchWork(TouchDisplayWake);break;
     default:
         failedBus=e.kind==BusError;
@@ -150,8 +155,16 @@ static int xfer(void*,const uint8_t *b,uint8_t *dst,size_t len) {
 }
 static const nvt_bus bus={nullptr,xfer,delay};
 // No firmware is used. Record that the driver reached its restore paths.
-static int download(nvt_chip*,const nvt_fw*) {++reloads;return 0;}
-static int startScanning(nvt_chip*,nvt_fw_info*) {++restarts;return 0;}
+static int download(nvt_chip*,const nvt_fw*) {
+    reloadTimes.push_back(now);
+    if (++reloads<=failLoads) return NVT_ERR_BUS;
+    failedBus=false;
+    return 0;
+}
+static int startScanning(nvt_chip*,nvt_fw_info*) {
+    startTimes.push_back(now);
+    return ++restarts<=failStarts ? NVT_ERR_BUS : 0;
+}
 #define nvt_download_firmware download
 #define nvt_start_scanning startScanning
 static void reader() {
@@ -168,10 +181,11 @@ static void reader() {
     constexpr bool highResponse=false;
 #include "reader.inc"
 }
-static void run(std::vector<Input> more) {
+static void run(std::vector<Input> more,unsigned loads=0,unsigned starts=0) {
     inputs={{200,Base},{210,Down}};
     inputs.insert(inputs.end(),more.begin(),more.end());
     writes.clear();downs.clear();lifts.clear();
+    reloadTimes.clear();startTimes.clear();failLoads=loads;failStarts=starts;
     now=ix=stalls=restarts=reloads=counter=acks=ackBusy=waits=sleeps=0;
     lid=failedBus=false;gTouchWork=0;gTouchCharger=-1;
     native_touch_valid=0;native_touch_contacts=0;
@@ -190,6 +204,12 @@ int main() {
     assert(lifts.size()==1 && lifts[0]==310 && !native_touch_contacts);
     assert(core.have_reference);
     for (const auto &slot:core.slots) assert(!slot.active);
+    run({{220,Down},{310,Residue},{400,Residue},{490,Residue}});
+    assert(lifts.size()==1 && lifts[0]==320);
+    run({{220,Down},{310,Residue},{319,Down}});
+    assert(lifts.size()==1 && lifts[0]==419);
+    run({{220,Down},{310,Residue},{320,Down}});
+    assert(lifts.size()==2 && lifts[0]==320 && lifts[1]==420);
     run({{225,Bad},{260,Down},{290,Repeat},{305,Aux},{310,Bad}});
     assert(lifts.size()==1 && lifts[0]==360 && native_touch_valid==3 && state.bad==2);
     run({{225,Bad},{260,Down},{275,Empty}});
@@ -230,6 +250,40 @@ int main() {
     assert(reloads==1 && restarts==1 && lifts.size()==1);
     run({{220,BusError},{225,BusError},{230,BusError},{235,BusError},{240,BusError}});
     assert(reloads==1 && restarts==1 && lifts.size()==1 && lifts[0]==240);
+    // Firmware failure can silence the IRQ line. Recovery must not depend
+    // on another frame. A failed scan start also requires a fresh download.
+    const std::vector<Input> lost={{220,BusError},{225,BusError},{230,BusError},{235,BusError},{240,BusError}};
+    run(lost,1);
+    assert(reloadTimes==std::vector<uint64_t>({240,340}) && restarts==1);
+    assert(lifts.size()==1 && lifts[0]==240 && writes.size()==6);
+    run(bad,0,1);
+    assert(startTimes==std::vector<uint64_t>({372,472}) && reloads==1 && lifts.size()==1);
+    run(lost,100);
+    assert(reloadTimes==std::vector<uint64_t>({240,340,590,1090}) && !restarts && !deadline);
+    assert(lifts.size()==1 && writes.size()==3);
+    auto noise=lost;
+    for(unsigned i=241;i<1150;++i) noise.push_back({i,i%2 ? Down : Power});
+    run(noise,4);
+    assert(reloadTimes==std::vector<uint64_t>({240,340,590,1090}) && !restarts && !deadline);
+    assert(lifts.size()==1 && downs.size()==1 && writes.size()==3 && state.peeks==2);
+    noise.insert(noise.end(),{{1160,Wake},{1200,Base},{1210,Down},{1220,Empty}});
+    run(noise,4);
+    assert(reloads==5 && reloadTimes.back()==1190 && restarts==1);
+    assert(downs.size()==2 && downs.back()==1210 && lifts.size()==2 && lifts.back()==1220);
+    auto closed=lost;
+    closed.insert(closed.end(),{{270,Closed},{350,Down},{400,Open},{410,Base},{420,Down}});
+    run(closed,1);
+    assert(reloadTimes==std::vector<uint64_t>({240,400}) && restarts==1 && downs.back()==420);
+
+    // A short tap can fully end between the doze write and its first ACK.
+    // The stale command must be drained even after the tap has ended.
+    run({{220,Empty},{1000,Empty},{2000,Empty},{3010,Empty},{3210,Empty},{3220,BusyMailbox},
+         {3250,Down},{3258,Empty}});
+    assert(writes.size()==4 && writes[3].at==3245 && writes[3].cmd==1 && writes[3].value==2);
+    assert(acks==8 && !deadline && !stalls && lifts.back()==3258);
+    run({{220,Empty},{1000,Empty},{2000,Empty},{3010,Empty},{3210,Empty},{3220,BusyMailbox},
+         {3250,Down},{3265,Down},{3285,Down},{3300,Down}});
+    assert(writes.size()==4 && acks==8 && lifts.back()==3400 && !deadline && !stalls);
     run({{220,Aux},{224,Aux},{228,Aux},{232,Aux},{430,Aux},{434,Aux},{438,Aux},
          {442,Aux},{731,Aux},{732,Aux}});
     assert(writes.size()==9 && writes[6].at==767 && writes[6].cmd==4);

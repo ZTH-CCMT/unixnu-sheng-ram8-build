@@ -331,18 +331,27 @@ int nvt_custom_cmd_begin(struct nvt_custom_cmd *state, uint8_t cmd, uint16_t val
     state->cmd=cmd;state->attempts=0;state->value=value;
     return 35;
 }
-int nvt_custom_cmd_step(struct nvt_chip *c, struct nvt_custom_cmd *state) {
+static int custom_cmd_step(struct nvt_chip *c, struct nvt_custom_cmd *state, int drain) {
     const uint32_t addr=c->map->event_buf+NVT_EVENT_HOST_CMD;
+    if (drain && !state->attempts) return NVT_ERR_PARAM;
     if (state->attempts) {
         uint8_t st=0xff;
         int r=nvt_read(c,addr,&st,1);if (r) return r;
         if (!st) return 0;
         if (state->attempts>=5) return NVT_ERR_TIMEOUT;
     }
-    uint8_t b[5]={0xbf,state->cmd,0x00,(uint8_t)state->value,(uint8_t)(state->value>>8)};
-    int r=nvt_write(c,addr,b,sizeof b);if (r) return r;
+    if (!drain) {
+        uint8_t b[5]={0xbf,state->cmd,0x00,(uint8_t)state->value,(uint8_t)(state->value>>8)};
+        int r=nvt_write(c,addr,b,sizeof b);if (r) return r;
+    }
     ++state->attempts;
     return 20;
+}
+int nvt_custom_cmd_step(struct nvt_chip *c, struct nvt_custom_cmd *state) {
+    return custom_cmd_step(c,state,0);
+}
+int nvt_custom_cmd_drain(struct nvt_chip *c, struct nvt_custom_cmd *state) {
+    return custom_cmd_step(c,state,1);
 }
 int nvt_set_custom_cmd(struct nvt_chip *c, uint8_t cmd, uint16_t value) {
     struct nvt_custom_cmd state;

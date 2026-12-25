@@ -33,6 +33,11 @@ def main():
                         '-DBASELINE=' + str(int(args.baseline)), str(Path(__file__).with_suffix('.cpp')),
                         *objects, '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
+        if not args.baseline:
+            expiry = Path(__file__).with_name('test_sheng_touch_expiry.cpp')
+            subprocess.run(['clang++', '-std=c++17', *flags, str(expiry),
+                            *objects, '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True, timeout=30)
 
 
 if __name__ == '__main__':

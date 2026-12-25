@@ -75,7 +75,7 @@ struct TouchScanSync {
             due = 0;
         }
         if (stage != Idle) {
-            const bool stale = invalidated || (stage == Doze && touching) ||
+            const bool stale = invalidated || (stage != Finger && needFinger) || (stage == Doze && touching) ||
                 (stage == Rate && command.value != (response ? 1 : 2)) ||
                 (stage == Boost && command.value != response);
             if (!inFlight() && (stale || draining)) {
@@ -83,8 +83,12 @@ struct TouchScanSync {
                 due = 0;
                 invalidated = false;
             } else {
+                // Latch invalidation even for a tap that ends before the next
+                // ACK poll. Never resend the stale mode after a busy response.
+                invalidated = stale || draining;
                 if (now < due) return 0;
-                const int rc = nvt_custom_cmd_step(chip, &command);
+                const int rc = invalidated ? nvt_custom_cmd_drain(chip, &command) :
+                                             nvt_custom_cmd_step(chip, &command);
                 if (rc > 0) {
                     due = after(static_cast<unsigned>(rc));
                     return 0;
@@ -99,7 +103,7 @@ struct TouchScanSync {
                     return rc;
                 }
                 if (draining) return 0;
-                if (done == Finger) {
+                if (done == Finger && !stale) {
                     needFinger = false;
                     appliedCharger = appliedResponse = -1;
                     requested = true;
