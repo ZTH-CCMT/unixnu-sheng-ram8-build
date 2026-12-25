@@ -402,19 +402,25 @@ struct ScanoutBusyTracker {
         return hadShown;
     }
 
-    bool clearAll() {
+    // A new preparation can belong to the *next* frame. Retiring scanout
+    // must not drop its reservation.
+    bool clearScanout() {
         armedPending = false;
-        const bool had = (__atomic_load_n(&prepCount, __ATOMIC_ACQUIRE) |
-                          __atomic_load_n(&armedCount, __ATOMIC_ACQUIRE) |
+        const bool had = (__atomic_load_n(&armedCount, __ATOMIC_ACQUIRE) |
                           __atomic_load_n(&shownCount, __ATOMIC_ACQUIRE)) != 0u;
         uint64_t z[kCap] = {};
         shownKeyCount = 0u;
         armedKeyCount = 0u;
-        storeSet(prep, prepCount, z, 0u);
         storeSet(armed, armedCount, z, 0u);
         storeSet(shown, shownCount, z, 0u);
         __atomic_store_n(&activeCount, 0u, __ATOMIC_RELEASE);
         return had;
+    }
+
+    bool clearAll() {
+        const bool preparing = __atomic_load_n(&prepCount, __ATOMIC_ACQUIRE) != 0u;
+        setPreparing(nullptr, 0u);
+        return clearScanout() || preparing;
     }
 
     bool isBusy(uint64_t pa) const {
@@ -449,6 +455,8 @@ struct Dpu9State {
 
     bool started = false;
     bool blanked = false;
+    bool blankPending = false;
+    uint32_t blankStart = 0u;
     bool srcSplit = false;
     bool lmBlendInited = false;
     bool hasAppliedBg = false;
@@ -1123,6 +1131,8 @@ static bool dpu9Start(void *ctx, uint32_t width, uint32_t height, uint32_t hz) {
     st->refreshHz = (hz == 60u || hz == 90u || hz == 120u || hz == 144u) ? hz : kShengDefaultHz;
     st->started = true;
     st->blanked = false;
+    st->blankPending = false;
+    st->blankStart = 0u;
     st->hasLayout = false;
     st->pendingFlushMask = 0u;
     syncUbwcDiag();
@@ -1135,6 +1145,8 @@ static void dpu9Stop(void *ctx) {
     if (!st) return;
     hwLock();
     st->started = false;
+    st->blankPending = false;
+    st->blankStart = 0u;
     st->hasLayout = false;
     st->ubwcReady = false;
     st->lmBlendInited = false;
@@ -1156,6 +1168,24 @@ static bool dpu9CanScanout(void *ctx, const native_dpu::LayerDesc *layers, uint3
     auto *st = static_cast<const Dpu9State *>(ctx);
     sm8550_dpu9::rm::Plan plan{};
     return st && validateAndPlan(*st, layers, layerCount, plan);
+}
+
+static uint32_t frameTokenLocked(const Dpu9State *st) {
+    uint32_t token = 0u;
+    if (st->started && (!st->blanked || st->blankPending) && st->io.rdMdp) {
+        const auto read = [&](uint32_t reg) {
+            return st->io.rdMdp(st->io.cookie, sm8550_dpu9::kIntf1Base + reg);
+        };
+        if ((read(SHENG_DISP_INTF_TIMING_EN) & 1u) &&
+            (read(SHENG_DISP_INTF_COUNT_EN) & 3u) == 3u &&
+            (read(SHENG_DISP_INTF_STATUS) & SHENG_DISP_INTF_STATUS_ACTIVE)) {
+            const uint32_t raw = read(SHENG_DISP_INTF_FRAME_COUNT);
+            // ABI v2 uses zero for unavailable. Equality is only compared within
+            // one pending flip, so wrap must differ from both adjacent frames.
+            token = raw ? raw : 0x80000000u;
+        }
+    }
+    return token;
 }
 
 static bool dpu9PresentWithBackground(void *ctx, const native_dpu::LayerDesc *layers,
@@ -1195,7 +1225,11 @@ static bool dpu9PresentWithBackground(void *ctx, const native_dpu::LayerDesc *la
             keys[keyCount++] = layers[l].surface;
         }
     }
-    st->busy.arm(keys, keyCount);
+    // An empty black commit removes fetch pipes, but hardware may still
+    // read the old addresses until this FLUSH is consumed. Preserve both
+    // shown and armed keys (including an unpolled cursor) until then.
+    const bool black = !layerCount && !(backgroundArgb & 0x00ffffffu);
+    if (!black) st->busy.arm(keys, keyCount);
 
     if (reusePlan) {
         // Same-layout fast flip: address writes + CTL_FLUSH only (2 passes: REC0 then REC1).
@@ -1250,7 +1284,9 @@ static bool dpu9PresentWithBackground(void *ctx, const native_dpu::LayerDesc *la
     }
 
     if (anyUbwc) ++st->ubwcFlips;
-    st->blanked = false;
+    st->blanked = black;
+    st->blankPending = black;
+    st->blankStart = black ? frameTokenLocked(st) : 0u;
     ++st->presents;
     if (outLatchHint && st->io.nowAbs) *outLatchHint = st->io.nowAbs(st->io.cookie);
     syncUbwcDiag();
@@ -1264,26 +1300,15 @@ static bool dpu9Present(void *ctx, const native_dpu::LayerDesc *layers,
 }
 
 static bool dpu9Blank(void *ctx, bool blankOn) {
+    // The standalone entry and a black zero-layer swap have one lifetime.
+    if (blankOn) return dpu9PresentWithBackground(ctx, nullptr, 0u, 0u, false, nullptr);
     auto *st = static_cast<Dpu9State *>(ctx);
     if (!st) return false;
     hwLock();
-    if (!st->started) { hwUnlock(); return false; }
-    st->blanked = blankOn;
-    bool wake = false;
-    if (blankOn) {
-        const sm8550_dpu9::rm::Plan empty{};
-        uint32_t extraFlush = 0u;
-        cleanupRemovedPipes(*st, 0u, 0u, dpUsesDma45(), extraFlush);
-        programCtl0Mixers(*st, empty, true, 0u, extraFlush);
-        st->usedPipeMask = 0u;
-        st->usedMrMask = 0u;
-        st->hasLayout = false;
-        wake = st->busy.clearAll();
-    }
-    syncUbwcDiag();
+    const bool started = st->started;
+    if (started) st->blanked = false;
     hwUnlock();
-    if (wake) notifyGpuScanoutReleased();
-    return true;
+    return started;
 }
 
 static bool dpu9PollLatched(void *ctx, uint64_t *outConfirmAbs) {
@@ -1297,11 +1322,23 @@ static bool dpu9PollLatched(void *ctx, uint64_t *outConfirmAbs) {
         hwUnlock();
         return false;
     }
+    // Direct blank() users may poll without the framebuffer's frame gate.
+    // Keep polling non-blocking, even when a valid counter disappears.
+    if (st->blankPending) {
+        const uint32_t now = frameTokenLocked(st);
+        if (now && !st->blankStart) st->blankStart = now;
+        if (st->blankStart && (!now || now == st->blankStart)) {
+            hwUnlock();
+            return false;
+        }
+    }
     if (st->pendingFlushMask) {
         st->pendingFlushMask = 0u;
         ++st->latches;
     }
-    const bool wake = st->busy.promoteArmedToShown();
+    const bool wake = st->blankPending ? st->busy.clearScanout() : st->busy.promoteArmedToShown();
+    st->blankPending = false;
+    st->blankStart = 0u;
     if (outConfirmAbs && st->io.nowAbs) *outConfirmAbs = st->io.nowAbs(st->io.cookie);
     syncUbwcDiag();
     hwUnlock();
@@ -1314,20 +1351,7 @@ static uint32_t dpu9FrameCounter(void *ctx) {
     if (!st) return 0u;
     // Serialize MMIO with stop and blank. Never sleep waiting for a frame here.
     hwLock();
-    uint32_t token = 0u;
-    if (st->started && !st->blanked && st->io.rdMdp) {
-        const auto read = [&](uint32_t reg) {
-            return st->io.rdMdp(st->io.cookie, sm8550_dpu9::kIntf1Base + reg);
-        };
-        if ((read(SHENG_DISP_INTF_TIMING_EN) & 1u) &&
-            (read(SHENG_DISP_INTF_COUNT_EN) & 3u) == 3u &&
-            (read(SHENG_DISP_INTF_STATUS) & SHENG_DISP_INTF_STATUS_ACTIVE)) {
-            const uint32_t raw = read(SHENG_DISP_INTF_FRAME_COUNT);
-            // ABI v2 uses zero for unavailable. Equality is only compared within
-            // one pending flip, so wrap must differ from both adjacent frames.
-            token = raw ? raw : 0x80000000u;
-        }
-    }
+    const uint32_t token = frameTokenLocked(st);
     hwUnlock();
     return token;
 }
@@ -1346,11 +1370,6 @@ static void dpu9ReserveScanout(void *ctx, const native_dpu::SurfaceKey *keys, ui
 static bool dpu9ScanoutBusy(void *ctx, uint64_t surfaceKey) {
     auto *st = static_cast<const Dpu9State *>(ctx);
     return st && st->busy.isBusy(surfaceKey);
-}
-
-static void dpu9ScanoutReleased(void *ctx) {
-    (void)ctx;
-    notifyGpuScanoutReleased();
 }
 
 static uint32_t dpu9ActiveScanoutKeys(void *ctx, native_dpu::SurfaceKey *outKeys, uint32_t maxKeys) {
@@ -1415,7 +1434,9 @@ const NativeDpuBackendOps gShengDpu9Ops = {
     // native_adreno_surface_fence() path (with lock-free ring-done fallback and IRQ wakes).
     nullptr,
     dpu9ScanoutBusy,
-    dpu9ScanoutReleased,
+    // pollLatched, stop and reservation cancellation already wake on a real
+    // release. The optional frontend callback would send a second wake.
+    nullptr,
     dpu9ActiveScanoutKeys,
     dpu9SetRefreshRate,
     dpu9GetRefreshRate,

@@ -75,7 +75,7 @@
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
-      "sha256": "8c15a693d1727eca06dcee7ef1d443ca5ccf8d5c5afa54e574a1bd39e843f554",
+      "sha256": "a640f25bc696245ab5133cf4db52d665bb03011afd056e13407fc5affc2682ec",
       "before_sha256": "95e1773873604046f6bcc67a495f790e0ba4c74458f58d3918c73f71fce32fc3"
     },
     "device/drivers/ShengHidInput/test_touch_timer.py": {
@@ -87,7 +87,7 @@
     "device/package/ShengDpu9Backend.cpp": {
       "repository": "device",
       "path": "package/ShengDpu9Backend.cpp",
-      "sha256": "f818d0a1071bbfa30990ccb9824ec1c32fc80aa7226a39237711231631ef0b91",
+      "sha256": "58d32bc5151eeefdd6f50b108a5360cb11f55944b8752ac4bfaa10b10a8584cf",
       "before_sha256": "a267b0b42133ab6b176d945a71a510476e709f19e8f5c2fc3a19ae2a07493d4f"
     },
     "device/package/LegacyDisplayProbe.cpp": {
@@ -153,7 +153,7 @@
     "device/package/tests/sheng_dpu9_backend_host.cpp": {
       "repository": "device",
       "path": "package/tests/sheng_dpu9_backend_host.cpp",
-      "sha256": "89427a614a0d2263c89b6d8ee6c3148d62fdd9a1632ef827e4d78591fdf0f34d",
+      "sha256": "9d4f97f3884981d01a9cc481b937901beeab194d88c2f9adcfeff5d5d044766a",
       "before_sha256": "a8384ce87287fa1609fd263ee5b1c5594cf91148518cba882f5963a24a7a80c0"
     },
     "device/package/TouchProbe.cpp": {
@@ -167,6 +167,12 @@
       "path": "package/TouchScanSync.h",
       "sha256": "a088a5106871d95600ce5a4ef9b62f8913e12e3adc63fafaf7c4d3d4909488a6",
       "before_sha256": null
+    },
+    "device/package/ShengDisplayStandby.cpp": {
+      "repository": "device",
+      "path": "package/ShengDisplayStandby.cpp",
+      "sha256": "6e98fe30a8de29f8ea9372066a61beed3e278f9c7750f0b8b3b922e9e58e3e10",
+      "before_sha256": "fadc089a2fc5c2f807aaa73595be134969871f223440bd651ac978e79cfc50e5"
     }
   }
 }

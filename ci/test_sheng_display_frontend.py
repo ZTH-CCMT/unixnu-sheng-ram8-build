@@ -120,6 +120,10 @@ def slots(src, sources):
     methods += "\n    bool wouldUseLegacyDirect(bool nativeFull, bool half) {\n"
     methods += legacy_guard + " return true; } return false;\n    }\n"
     for before, after in [
+        ("static void native_legacy_frame_observed(", "[[maybe_unused]] static void native_legacy_frame_observed("),
+        ("static void sheng_display_standby_wait_awake(void) {}",
+         "static bool sheng_display_standby_wait_awake(void) {return true;}\n"
+         "static bool sheng_display_standby_can_scanout(void) {return true;}"),
         ("    Display d;", "    Display d{};"),  # IOKit zero-initializes the driver.
         ("unsigned presentCalls = 0;", "bool failPresent=false; unsigned failMap=0, presentCalls=0;"),
         ("++gB.presentCalls;", "++gB.presentCalls; if(gB.failPresent)return false;"),
@@ -139,11 +143,16 @@ def slots(src, sources):
 
 
 LATCH_MOCKS = r"""
+// The board header already declares its C-linkage vblank hook on Darwin.
+// Keep the host stubs separate from those imports.
+#define sheng_dpu_vblank_arm test_sheng_dpu_vblank_arm
+#define sheng_display_standby_can_scanout test_sheng_display_standby_can_scanout
 static const NativeDpuBackendOps *gDpuBackendOps;
 static uint64_t nowNs=0;
 static uint64_t mach_absolute_time(){return nowNs;}
 static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *ns){*ns=t;}
 static void sheng_dpu_vblank_arm(bool){}
+static bool sheng_display_standby_can_scanout(void){return true;}
 enum {GpuTraceDisplayLatch,kCtlFlush=0};
 template<class... Args> void gpuTraceEvent(Args...){}
 struct Gate {

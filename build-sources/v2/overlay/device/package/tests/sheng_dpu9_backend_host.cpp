@@ -394,9 +394,46 @@ int main() {
     assert(!native_adreno_is_dpu_scanout_surface(0x950000000ull));
     assert(!native_adreno_is_dpu_scanout_surface(0x970000000ull));
 
-    assert(ops->blank(ops->context, true));
-    assert(ops->frameCounter(ops->context) == 0u);
-    assert(!ops->scanoutBusy(ops->context, layers[0].surface.first));
+    // A real displayed page and an unpolled cursor must stay pinned until
+    // the zero-layer commit reaches the panel. Check both entry points.
+    for (bool standalone : {true, false}) {
+        const uint32_t reg = ctl0 + sm8550_dpu9::kCtlFlush;
+        mock.mdp[0x350ac] = standalone ? 42u : UINT32_MAX;
+        assert(ops->present(ops->context, layers, 2u, false, nullptr));
+        mock.mdp[reg] = 0u;
+        assert(ops->pollLatched(ops->context, nullptr));
+        const auto old = layers[0].surface.first;
+        const auto other = layers[1].surface.first;
+        assert(ops->scanoutBusy(ops->context, old));
+        layers[1].surface.first ^= 0x20000000ull;
+        const auto cursor = layers[1].surface.first;
+        assert(ops->present(ops->context, layers, 2u, true, nullptr));
+        const unsigned before = gReleaseEvents;
+        if (standalone) assert(ops->blank(ops->context, true));
+        else assert(ops->presentWithBackground(ops->context, layers, 0u, 0xff000000u, false, nullptr));
+        assert(mock.mdp[reg] && !ops->pollLatched(ops->context, nullptr));
+        assert(ops->scanoutBusy(ops->context, old) && ops->scanoutBusy(ops->context, other));
+        assert(ops->scanoutBusy(ops->context, cursor) && gReleaseEvents == before);
+        mock.mdp[reg] = 0u;
+        assert(!ops->pollLatched(ops->context, nullptr)); // same frame
+        mock.mdp[0x3526c] = 0u;
+        assert(!ops->pollLatched(ops->context, nullptr)); // temporary loss
+        assert(ops->scanoutBusy(ops->context, old) && gReleaseEvents == before);
+        mock.mdp[0x3526c] = 1u;
+        native_dpu::SurfaceKey next{};
+        next.first = 0x9d0000000ull;
+        ops->reserveScanout(ops->context, &next, 1u);
+        ++mock.mdp[0x350ac];
+        assert(ops->pollLatched(ops->context, nullptr));
+        assert(!ops->scanoutBusy(ops->context, old) && !ops->scanoutBusy(ops->context, other));
+        assert(!ops->scanoutBusy(ops->context, cursor) && ops->scanoutBusy(ops->context, next.first));
+        assert(ops->frameCounter(ops->context) == 0u);
+        if (ops->scanoutReleased) ops->scanoutReleased(ops->context);
+        assert(ops->pollLatched(ops->context, nullptr) && gReleaseEvents == before + 1u);
+        ops->reserveScanout(ops->context, nullptr, 0u);
+        assert(ops->blank(ops->context, false));
+    }
+    std::puts("PASS black frame handoff: shown + armed, FLUSH, frame advance, wake once, preserve prep");
     ops->stop(ops->context);
     assert(!gDpu9.started && !native_dpu_ubwc_ready());
 

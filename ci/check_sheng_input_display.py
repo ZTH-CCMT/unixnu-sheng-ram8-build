@@ -36,3 +36,6 @@ def run_checks(top):
                            check=True, timeout=120)
         subprocess.run([sys.executable, '-B', CI / 'test_sheng_display_frontend.py', top],
                        check=True, timeout=120)
+        for script in ('test_sheng_standby.py', 'test_sheng_display_blank.py'):
+            subprocess.run([sys.executable, '-B', CI / script, '--top', top],
+                           check=True, timeout=120)
