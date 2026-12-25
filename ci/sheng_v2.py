@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the isolated sheng NativeMetal / upstream touch candidate for iPadOS 27."""
+"""Build the isolated sheng NativeMetal / patched community touch candidate for iPadOS 27."""
 import argparse
 import json
 import os
@@ -42,7 +42,7 @@ def check_plugin(plugin, pins):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--top', type=Path, required=True)
-    parser.add_argument('--check', action='store_true', help='resolve the release plan without compiling')
+    parser.add_argument('--check', action='store_true', help='run host tests and resolve the release plan without building the OS')
     args = parser.parse_args()
     top = args.top.resolve()
     receipt = top / 'materialized-sources.json'
@@ -84,7 +84,9 @@ def main():
               '--data-ramdisk', seed)
     if args.check:
         from check_sheng_display_link import check as check_display_imports
+        from check_sheng_input_display import run_checks
         check_display_imports(top)
+        run_checks(top)
         run(sys.executable, '-B', core / 'unixnu', 'release', '-D', device, *common,
             '--check', '--no-deps', cwd=core, env=env)
         return
@@ -192,7 +194,7 @@ def main():
     handoff = {
         'status': 'PROVISIONAL_DO_NOT_BOOT_OR_FLASH',
         'profile': PROFILE, 'synthetic_platform_seed': DUMMY_CHIP,
-        'candidate_version': 'Sheng NativeMetal v2 + community touch',
+        'candidate_version': 'Sheng NativeMetal v2 + patched community touch',
         'native_metal_revision': pins['NativeMetal'],
         'gpu_source_sha256': gpu_source_sha,
         'gpu_trace_source_id': gpu_trace['trace_source_id'],

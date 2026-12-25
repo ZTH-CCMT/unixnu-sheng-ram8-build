@@ -60,16 +60,53 @@ int main() {
         frame(d, {2});
         assert(d.clock.due == 8 && d.clock.arms == 1);
         d.fire();
-        assert(d.clock.due == 1008 && d.touchRetry);
+        std::printf("Second failed lift, retry in %u ms\n", d.clock.due - d.clock.now);
+        if (d.clock.due != 72 || !d.touchRetry) return 3;
         d.clock.now = 12;
         frame(d, {2});
-        assert(d.clock.due == 1008 && d.clock.arms == 2);
+        assert(d.clock.due == 72 && d.clock.arms == 2);
         d.fail = false;
         d.fire();
         assert(d.reports.back()[1] == 2 && d.reports.back()[7] == 3 && !d.touchRetry);
         d.fail = true;
         frame(d, {});
-        assert(d.clock.due == 1016);
+        assert(d.clock.due == 80);
+    }
+    for (bool split : {false, true}) {
+        NativeHidInput d;
+        d.touchOnly = split;
+        frame(d, {1});
+        d.fail = true;
+        frame(d, {});
+        assert(d.clock.due == 8);
+        for (unsigned i = 0; i != 3; ++i) {
+            d.clock.now += 4;
+            const unsigned deadline = d.clock.due;
+            frame(d, {});
+            assert(d.clock.due == deadline);
+            d.fire();
+            assert(d.pendingTouchUps && d.touchRetry && d.clock.due == deadline + 64);
+        }
+        d.fail = false;
+        d.fire();
+        assert(d.clock.now == 200 && !d.pendingTouchUps && !d.touchRetry && !d.hasActiveSlots);
+        assert(d.reports.size() == 2 && d.reports.back()[1] == 2);
+        assert(split ? d.clock.arms == 4 : d.clock.due == 1200);
+    }
+    {
+        NativeHidInput d;
+        frame(d, {1});
+        d.home = true;
+        d.fire();
+        d.home = false;
+        d.fail = true;
+        frame(d, {});
+        assert(d.down && d.clock.due == 1100);
+        d.fire();
+        assert(!d.down && d.pendingTouchUps && d.clock.due == 1164);
+        d.fail = false;
+        d.fire();
+        assert(!d.touchRetry && !d.pendingTouchUps && d.clock.due == 2164);
     }
     {
         NativeHidInput d;

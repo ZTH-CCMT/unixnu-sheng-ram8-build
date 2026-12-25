@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "NativeDpuBackend.h"
+#include "ShengDisplayStandby.h"
 #include "dpu/Sm8550Dpu9Catalog.h"
 #include "dpu/Sm8550Dpu9Planes.h"
 #include "dpu/Sm8550Dpu9Color.h"
@@ -132,9 +133,8 @@ constexpr uint32_t kLmBlendConstPremul   = 0x00ff0000u;
 constexpr unsigned kLmBlendStageFirst    = 3u;
 constexpr unsigned kLmBlendStageEnd      = 11u; // exclusive (stages 3..10)
 
-// INTF_1 (DSI0) video-mode registers for frameCounter latch gate.
-constexpr uint32_t kIntfTimingEn         = 0x006cu;
-constexpr uint32_t kIntfFrameCount       = 0x00acu;
+// Standby and scanout must inspect the same DSI0 timing engine.
+static_assert(sm8550_dpu9::kIntf1Base == SHENG_DISP_INTF1_OFF, "DSI0 interface base");
 
 constexpr uint32_t kDpuFetchCfgReset     = 0x00000087u;
 constexpr uint32_t kMdpOpBwcEn           = 1u << 0;
@@ -343,6 +343,9 @@ struct ScanoutBusyTracker {
     native_dpu::SurfaceKey armedKeys[native_dpu::kMaxLayers] = {};
     uint32_t shownKeyCount = 0u;
     uint32_t armedKeyCount = 0u;
+    // A boot/background commit can have zero tracked pages. Distinguish that
+    // commit from a repeat poll after the last commit was already consumed.
+    bool armedPending = false;
 
     static uint32_t packPAs(const native_dpu::SurfaceKey *keys, uint32_t count, uint64_t out[kCap]) {
         uint32_t n = 0u;
@@ -376,11 +379,14 @@ struct ScanoutBusyTracker {
         armedKeyCount = count < native_dpu::kMaxLayers ? count : native_dpu::kMaxLayers;
         for (uint32_t i = 0; i < armedKeyCount; ++i) armedKeys[i] = keys[i];
         storeSet(armed, armedCount, tmp, n);
+        armedPending = true;
         // Once armed is published, preparing reservation is superseded.
         storeSet(prep, prepCount, tmp, 0u);
     }
 
     bool promoteArmedToShown() {
+        if (!armedPending) return false;
+        armedPending = false;
         const uint32_t ac = __atomic_load_n(&armedCount, __ATOMIC_ACQUIRE);
         const bool hadShown = __atomic_load_n(&shownCount, __ATOMIC_ACQUIRE) != 0u;
         uint64_t tmp[kCap] = {};
@@ -397,6 +403,7 @@ struct ScanoutBusyTracker {
     }
 
     bool clearAll() {
+        armedPending = false;
         const bool had = (__atomic_load_n(&prepCount, __ATOMIC_ACQUIRE) |
                           __atomic_load_n(&armedCount, __ATOMIC_ACQUIRE) |
                           __atomic_load_n(&shownCount, __ATOMIC_ACQUIRE)) != 0u;
@@ -488,7 +495,9 @@ inline bool dpUsesDma45() {
 }
 
 inline void notifyGpuScanoutReleased() {
-#ifndef SHENG_DPU9_HOST_TEST
+#if defined(SHENG_DPU9_HOST_TEST) && defined(SHENG_DPU9_HOST_NOTIFY)
+    SHENG_DPU9_HOST_NOTIFY();
+#elif !defined(SHENG_DPU9_HOST_TEST)
     if (&native_adreno_scanout_released) native_adreno_scanout_released();
 #endif
 }
@@ -1302,16 +1311,36 @@ static bool dpu9PollLatched(void *ctx, uint64_t *outConfirmAbs) {
 
 static uint32_t dpu9FrameCounter(void *ctx) {
     auto *st = static_cast<const Dpu9State *>(ctx);
-    if (!st || !st->started || st->blanked || !st->io.rdMdp) return 0u;
-    const uint32_t timingEn = st->io.rdMdp(st->io.cookie, sm8550_dpu9::kIntf1Base + kIntfTimingEn);
-    if ((timingEn & 1u) == 0u) return 0u;
-    return st->io.rdMdp(st->io.cookie, sm8550_dpu9::kIntf1Base + kIntfFrameCount);
+    if (!st) return 0u;
+    // Serialize MMIO with stop and blank. Never sleep waiting for a frame here.
+    hwLock();
+    uint32_t token = 0u;
+    if (st->started && !st->blanked && st->io.rdMdp) {
+        const auto read = [&](uint32_t reg) {
+            return st->io.rdMdp(st->io.cookie, sm8550_dpu9::kIntf1Base + reg);
+        };
+        if ((read(SHENG_DISP_INTF_TIMING_EN) & 1u) &&
+            (read(SHENG_DISP_INTF_COUNT_EN) & 3u) == 3u &&
+            (read(SHENG_DISP_INTF_STATUS) & SHENG_DISP_INTF_STATUS_ACTIVE)) {
+            const uint32_t raw = read(SHENG_DISP_INTF_FRAME_COUNT);
+            // ABI v2 uses zero for unavailable. Equality is only compared within
+            // one pending flip, so wrap must differ from both adjacent frames.
+            token = raw ? raw : 0x80000000u;
+        }
+    }
+    hwUnlock();
+    return token;
 }
 
 static void dpu9ReserveScanout(void *ctx, const native_dpu::SurfaceKey *keys, uint32_t count) {
     auto *st = static_cast<Dpu9State *>(ctx);
     if (!st) return;
+    // The normal present already moved preparing pages into armed. Only an
+    // abandoned reservation needs a separate wake, after the release stores.
+    const bool cancel = (!keys || !count) &&
+        __atomic_load_n(&st->busy.prepCount, __ATOMIC_ACQUIRE) != 0u;
     st->busy.setPreparing(keys, count);
+    if (cancel) notifyGpuScanoutReleased();
 }
 
 static bool dpu9ScanoutBusy(void *ctx, uint64_t surfaceKey) {

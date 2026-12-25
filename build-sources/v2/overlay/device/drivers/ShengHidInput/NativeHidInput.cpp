@@ -314,8 +314,8 @@ class NativeHidInput : public IOHIDDevice {
         self->touchSend();
         // The combined timer also releases synthetic Home. Keep that deadline and
         // expedite only the first failed lift, so new frames cannot postpone it.
-        if(self->touchRetry && self->timer &&
-           (self->touchOnly || (!self->down && self->pendingTouchUps && !retryingLift)))
+        if(self->touchRetry && self->timer && !(retryingLift && self->pendingTouchUps) &&
+           (self->touchOnly || (!self->down && self->pendingTouchUps)))
             self->timer->setTimeoutMS(8);
         return kIOReturnSuccess;
     }
@@ -456,8 +456,12 @@ class NativeHidInput : public IOHIDDevice {
     static void tick(OSObject *owner,IOTimerEventSource *source) {
         NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self)return;
         if(self->touchRetry)self->touchSend();
+        // Once the 8 ms retry also fails, the panel may have stopped sending
+        // frames. Bound the delay for an outstanding UP without polling at
+        // frame rate or moving the 100 ms synthetic Home release.
+        const unsigned retryMs=(self->touchRetry && self->pendingTouchUps)?64u:1000u;
         if(self->touchOnly) {
-            if(self->touchRetry)source->setTimeoutMS(1000);
+            if(self->touchRetry)source->setTimeoutMS(retryMs);
             return;
         }
         native_hid_live_checkpoint(self);
@@ -467,7 +471,7 @@ class NativeHidInput : public IOHIDDevice {
             return;
         }
         native_hid_input_observed(3,1);
-        if(!self->down && !native_hid_input_requested()) {source->setTimeoutMS(1000);return;}
+        if(!self->down && !native_hid_input_requested()) {source->setTimeoutMS(retryMs);return;}
         unsigned char report[]={2,static_cast<unsigned char>((self->down?0:1)|self->buttons)};
         IOBufferMemoryDescriptor *buffer=IOBufferMemoryDescriptor::withBytes(report,sizeof(report),kIODirectionNone);
         IOReturn result=buffer?self->submitReport(buffer):kIOReturnNoMemory;
@@ -476,7 +480,7 @@ class NativeHidInput : public IOHIDDevice {
         // Always attempt release, even if down returned an error: input must
         // never be left pressed by an ambiguous report completion.
         if(!self->down) {self->down=true;source->setTimeoutMS(100);}
-        else {self->down=false;source->setTimeoutMS(1000);}
+        else {self->down=false;source->setTimeoutMS(retryMs);}
     }
 public:
     void setTouchOnly() {touchOnly=true;}

@@ -965,6 +965,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         mlUnlock(st);
         for(unsigned l=0;l<native_dpu::kMaxLayers;++l){ml->pendingSlots[l]=-1;ml->stagedSlots[l]=-1;}
         ml->allocatingSlotMask=0u;
+        ml->haveFrameCounter=false;
+        ml->pendingStartCounter=0u;
         ml->pendingHasCounter=false;
         ml->pendingActiveCount=0u;
         ml->pendingIsCursorOnly=false;
@@ -1455,11 +1457,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(true);
     }
     // Multi-layer DPU backend flip: never falls back to linear 2-pipe kVig[2] when count > 1 or non-linear/scaled/sub-rect.
-    bool flipLayers(const native_dpu::LayerDesc *layers,uint32_t count,uint32_t background) {
+    bool flipLayers(const native_dpu::LayerDesc *layers,uint32_t count,uint32_t background,bool waitForFrame=true) {
         if(!backendActive || !layers || count>native_dpu::kMaxLayers)return false;
         const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
         if(!ops || (!ops->present && !(nativeDpuBackendHasV2(ops) && ops->presentWithBackground)))return false;
-        shownStride=(count>0 && layers[0].active)?layers[0].stride:0u;
         const auto fl=native_dpu::FetchLayout::fromLayers(layers,count,background);
         const bool fastFlip=hasBackendLayout && fl.matches(lastBackendLayout);
         if(!fastFlip && ops->canScanout && count>0 && !ops->canScanout(ops->context,layers,count)) {
@@ -1473,6 +1474,15 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             hasBackendLayout=false;
             return false;
         }
+        // Sample after wake and the FLUSH write. A boundary crossed during
+        // programming must not count as a frame carrying the new addresses.
+        if(ml) {
+            const uint32_t fc=(waitForFrame && nativeDpuBackendHasV2(ops) && ops->frameCounter)
+                ?ops->frameCounter(ops->context):0u;
+            ml->pendingStartCounter=fc;
+            ml->pendingHasCounter=(fc!=0u);
+        }
+        shownStride=(count>0 && layers[0].active)?layers[0].stride:0u;
         lastBackendLayout=fl;
         hasBackendLayout=true;
         if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(true);
@@ -2132,9 +2142,19 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         const bool useBackend=backendActive && ops && ops->pollLatched;
         if(useBackend)pending=false;
         uint32_t fcNow=0u;
-        if(!pending && ml && ml->pendingHasCounter && nativeDpuBackendHasV2(ops) && ops->frameCounter) {
-            fcNow=ops->frameCounter(ops->context);
-            pending=fcNow && fcNow==ml->pendingStartCounter;
+        if(!pending && ml) {
+            if(nativeDpuBackendHasV2(ops) && ops->frameCounter)fcNow=ops->frameCounter(ops->context);
+            if(!fcNow) {
+                // Zero means unavailable, not a frame transition. Backends
+                // that never reported a count still use FLUSH alone.
+                pending=ml->pendingHasCounter || ml->haveFrameCounter;
+            } else if(!ml->pendingHasCounter) {
+                ml->pendingStartCounter=fcNow;
+                ml->pendingHasCounter=true;
+                pending=true;
+            } else {
+                pending=(fcNow==ml->pendingStartCounter);
+            }
         }
         if(!pending && useBackend) {
             uint64_t backendConfirm=0;
@@ -2339,6 +2359,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             }
             ml->curBackground=0u;
             ml->reservedSlotMask=0u;
+            ml->haveFrameCounter=false;
+            ml->pendingStartCounter=0u;
             ml->pendingHasCounter=false;
         }
         native_legacy_direct[8]=native_legacy_direct[8]+1;
@@ -2724,7 +2746,7 @@ public:
         kicking=false;
     }
     // Multi-layer direct scanout execution path. Returns true when handled (flipped, blanked, deferred on fence,
-    // or retired); returns false ONLY when a single BGRA/RGhA layer failed direct mapping and may safely use CPU/GPU fallback.
+    // or retired); return false for a fenced linear layer eligible for a copy to the active boot buffer.
     bool kickOnceMultiLayer(const OriginalLegacySwapRequest *request) {
         if(!ml || !request)return false;
         ValidatedPlan plan={};
@@ -2840,7 +2862,12 @@ public:
             const auto &g=plan.layers[l].geom;
             const bool isVid=plan.layers[l].video.enabled();
             noteSurface(surf,mem);
-            const int s=directSlot(surf,mem,g.sx+g.sw,g.sy+g.sh,isVid);
+            int s=directSlot(surf,mem,g.sx+g.sw,g.sy+g.sh,isVid);
+            // Retry a transient single-layer failure once, in the same
+            // slot pool and with the same coverage and layout checks.
+            if(s==-1 && plan.activeMask==1u && !isVid &&
+               nativeScanoutFormat(plan.layers[l].format,plan.layers[l].planes))
+                s=directSlot(surf,mem,g.sx+g.sw,g.sy+g.sh,isVid);
             if(s<0){if(s==-2)hardUbwcReject=true;ok=false;break;}
             slots[l]=s;
             ml->allocatingSlotMask|=(1u<<unsigned(s));
@@ -2897,14 +2924,8 @@ public:
                                   (descs[1].active ? (ml->shownSlots[1]>=0 && slots[1]==ml->shownSlots[1])
                                                    : ml->shownSlots[1]<0);
             if(directBoot && ops && ops->blank)(void)ops->blank(ops->context,false);
-            ml->pendingHasCounter=false;
-            ml->pendingStartCounter=0u;
-            if(!cursorOnly && nativeDpuBackendHasV2(ops) && ops->frameCounter) {
-                const uint32_t fc=ops->frameCounter(ops->context);
-                if(fc){ml->pendingStartCounter=fc;ml->pendingHasCounter=true;}
-            }
             if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
-            if(flipLayers(descs,native_dpu::kMaxLayers,plan.background)) {
+            if(flipLayers(descs,native_dpu::kMaxLayers,plan.background,!cursorOnly)) {
                 // Backend present() published armed keys; release preparing reservations now.
                 mlReleaseReservations();
                 directBoot=false;
@@ -2949,15 +2970,19 @@ public:
         }
         mlReleaseReservations();
         native_legacy_direct[7]=native_legacy_direct[7]+1;
-        // Single linear/half-float layer on slot 0 can safely fall through to the existing GPU/CPU fallback path;
-        // multi-layer (>1), YUV, or hard-rejected UBWC swaps must never fall back to linear 2-pipe kVig[2] or CPU copy.
-        if(!hardUbwcReject && plan.activeMask==1u && plan.layers[0].surface && !plan.layers[0].video.enabled() &&
+        // Only copy an identified linear surface after its producer fence,
+        // and only while the boot framebuffer is already on screen. Never
+        // replace an active multilayer scanout with an unconfirmed boot flip.
+        if(ok && directBoot && plan.activeMask==1u && slots[0]>=0 && !descs[0].ubwc.active &&
+           plan.layers[0].updated && plan.layers[0].surface && !plan.layers[0].video.enabled() &&
            nativeScanoutFormat(plan.layers[0].format,plan.layers[0].planes)) {
             return false;
         }
-        native_legacy_transfer_observed(hardUbwcReject?kIOReturnBadArgument:kIOReturnNoMemory,request,0);
+        // A remap can fail on a retry while the old fence watch is armed.
+        (void)gpuWroteLayers(request,nullptr,0u,&pendingE1);
+        native_legacy_transfer_observed(hardUbwcReject?kIOReturnBadArgument:(ok?kIOReturnNotReady:kIOReturnNoMemory),request,0);
         transferred=true;
-        finishTransfer(request,true,mach_absolute_time());
+        finishTransfer(request,true,0);
         return true;
     }
     void kickOnce() {
@@ -3059,7 +3084,7 @@ public:
                 }
             }
         }
-        if(nativeFull && directOn && !half && !gpuBypass && latchRequest)stat(5);
+        if(!ml && nativeFull && directOn && !half && !gpuBypass && latchRequest)stat(5);
         if(phase1) {
             Phase1Write update;
             if(obsGet(5)!=sourceStride) {
@@ -3068,7 +3093,9 @@ public:
             }
             obsSet(6,format);obsSet(7,planes);
         }
-        if(nativeFull && directOn && !half && !gpuBypass && !latchRequest) {
+        // In multilayer mode a fallthrough authorizes only a bounded copy.
+        // directSlot() would index ml->slots, never directSlots[] below.
+        if(!ml && nativeFull && directOn && !half && !gpuBypass && !latchRequest) {
             const int slot=directSlot(surface,memory);
             if(!gpuWrote(request,slot>=0?&directSlots[slot]:nullptr,&pendingE1)) {transferred=true;return;}
             if(slot>=0) {
@@ -3101,7 +3128,7 @@ public:
             }
             native_legacy_direct[7]=native_legacy_direct[7]+1;
         }
-        if(!nativeFull && directOn && fenceTimer && !latchRequest) {
+        if(!ml && !nativeFull && directOn && fenceTimer && !latchRequest) {
             if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
         }
         if(snapshotPin.deferFallbackKickIfActive())return;

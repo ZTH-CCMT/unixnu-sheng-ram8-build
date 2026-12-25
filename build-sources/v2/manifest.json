@@ -63,7 +63,7 @@
     "device/drivers/ShengHidInput/NativeHidInput.cpp": {
       "repository": "device/drivers/ShengHidInput",
       "path": "NativeHidInput.cpp",
-      "sha256": "527021dad5494b34a84b9b835045ca60022ac9d15c06a49bbb92c8d0b4af13ed",
+      "sha256": "772aac744b25fed21f8d9b8a039ada21344dd63cf77444c594c98ccb39783627",
       "before_sha256": "aeb7577dacdc5a6de9ed06af3841ee052b707e2a4143de737d8fac1607fee345"
     },
     "device/drivers/ShengHidInput/test_touch_send.py": {
@@ -75,19 +75,19 @@
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
-      "sha256": "86f47a7dc4f355e9d75012597a261d75b2af0c82e4f8a618ec83c3ad23fbe45d",
+      "sha256": "8c15a693d1727eca06dcee7ef1d443ca5ccf8d5c5afa54e574a1bd39e843f554",
       "before_sha256": "95e1773873604046f6bcc67a495f790e0ba4c74458f58d3918c73f71fce32fc3"
     },
     "device/drivers/ShengHidInput/test_touch_timer.py": {
       "repository": "device/drivers/ShengHidInput",
       "path": "test_touch_timer.py",
-      "sha256": "938840b4eafad96c65b451c52faea843f290b23e117296e742375057963f8f5e",
+      "sha256": "94c96cd801e3fb9716ed1e838a31841a9d6ae551f2128c00767e03253e1661e3",
       "before_sha256": null
     },
     "device/package/ShengDpu9Backend.cpp": {
       "repository": "device",
       "path": "package/ShengDpu9Backend.cpp",
-      "sha256": "2c5e3669758c2096911ecb41edb0d14885f088ca209508dea06b1d23dca2a345",
+      "sha256": "f818d0a1071bbfa30990ccb9824ec1c32fc80aa7226a39237711231631ef0b91",
       "before_sha256": "a267b0b42133ab6b176d945a71a510476e709f19e8f5c2fc3a19ae2a07493d4f"
     },
     "device/package/LegacyDisplayProbe.cpp": {
@@ -125,6 +125,48 @@
       "path": "package/tests/qsh_als_host.c",
       "sha256": "b870c7c9128329cbf59d66dd96f1329f9720d43b8125ae754454570dcede3d22",
       "before_sha256": "8d550aea544c51e9cddf0b3145edad7ad80735eb23acab3f288ecdd60b401a2e"
+    },
+    "device/drivers/ShengNovatekTouch/NvtProtocol.c": {
+      "repository": "device/drivers/ShengNovatekTouch",
+      "path": "NvtProtocol.c",
+      "sha256": "0f224d6380ee10200dafa452777065498fc119648c44377d4c6c50cdc199e53a",
+      "before_sha256": "0a96972cdf94b37b784ce2aee0d620aef591f49a2bbdd6b385ffb73ddc636f20"
+    },
+    "device/drivers/ShengNovatekTouch/NvtProtocol.h": {
+      "repository": "device/drivers/ShengNovatekTouch",
+      "path": "NvtProtocol.h",
+      "sha256": "28f9998bd4133b4d7431099e7a3fcf0ece1bacf71c8b757b341e50bdf931d8ed",
+      "before_sha256": "67866d0eae703cb7a2c095a9b1fddc03078f1addf1c5f088990694805f381208"
+    },
+    "device/drivers/ShengNovatekTouch/NvtTouchCore.c": {
+      "repository": "device/drivers/ShengNovatekTouch",
+      "path": "NvtTouchCore.c",
+      "sha256": "e8f44414b9afff0b18f5cfbc05893dc73272a5f42d180fdf665fc6627ed9d8ee",
+      "before_sha256": "5f8dc1cb7aa358862565649f91c35ae2f4b640d04301663bac7e9e907853ddfd"
+    },
+    "device/drivers/ShengNovatekTouch/NvtTouchCore.h": {
+      "repository": "device/drivers/ShengNovatekTouch",
+      "path": "NvtTouchCore.h",
+      "sha256": "d39c412e27a7c6ce59c877d31ee33f0f3de905b2cda9ac1c4572c1b146f703e2",
+      "before_sha256": "2b1eba8429b15ef9a3b7e29365ff3be94720193dde151f3fa2b4a08c7448b169"
+    },
+    "device/package/tests/sheng_dpu9_backend_host.cpp": {
+      "repository": "device",
+      "path": "package/tests/sheng_dpu9_backend_host.cpp",
+      "sha256": "89427a614a0d2263c89b6d8ee6c3148d62fdd9a1632ef827e4d78591fdf0f34d",
+      "before_sha256": "a8384ce87287fa1609fd263ee5b1c5594cf91148518cba882f5963a24a7a80c0"
+    },
+    "device/package/TouchProbe.cpp": {
+      "repository": "device",
+      "path": "package/TouchProbe.cpp",
+      "sha256": "2a8d2e4cb466a03d24fccf258ccf4cb34636eb529241a645bebfcc569714100d",
+      "before_sha256": "79e6073d6461771b726a609dc0c3edcc761e0f03531f7fd1667734244b10abb1"
+    },
+    "device/package/TouchScanSync.h": {
+      "repository": "device",
+      "path": "package/TouchScanSync.h",
+      "sha256": "a088a5106871d95600ce5a4ef9b62f8913e12e3adc63fafaf7c4d3d4909488a6",
+      "before_sha256": null
     }
   }
 }
