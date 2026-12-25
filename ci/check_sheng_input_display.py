@@ -34,8 +34,12 @@ def run_checks(top):
             # Reuse the board's ASan/UBSan fixture on the macOS builder.
             subprocess.run([sys.executable, '-B', device / 'scripts/check-dpu9-backend-host.py'],
                            check=True, timeout=120)
+            subprocess.run([sys.executable, '-B', device / 'scripts/check-sheng-dp-pipe-host.py'],
+                           check=True, timeout=120)
+        subprocess.run([sys.executable, '-B', device / 'scripts/check-sheng-dp-host.py'],
+                       check=True, timeout=120)
         subprocess.run([sys.executable, '-B', CI / 'test_sheng_display_frontend.py', top],
                        check=True, timeout=120)
-        for script in ('test_sheng_standby.py', 'test_sheng_display_blank.py'):
+        for script in ('test_sheng_standby.py', 'test_sheng_display_blank.py', 'test_sheng_direct_start.py'):
             subprocess.run([sys.executable, '-B', CI / script, '--top', top],
                            check=True, timeout=120)

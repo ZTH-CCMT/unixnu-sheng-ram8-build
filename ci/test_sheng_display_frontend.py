@@ -90,7 +90,8 @@ SLOT_CASES = r"""
     state.pendingHasCounter=state.haveFrameCounter=true;
     state.pendingStartCounter=99;
     d.resetMultiLayerOnCancel();
-    assert(!state.pendingHasCounter && !state.haveFrameCounter && !state.pendingStartCounter);
+    assert(!state.pendingHasCounter && state.haveFrameCounter && !state.pendingStartCounter);
+    assert(native_legacy_panel_off==0 && !gPanelBlanked);
     // A non-black solid fill uses flipLayers without a cursor or surface.
     gB.fc=63;
     native_dpu::LayerDesc empty[4]={};
@@ -120,10 +121,14 @@ def slots(src, sources):
     methods += "\n    bool wouldUseLegacyDirect(bool nativeFull, bool half) {\n"
     methods += legacy_guard + " return true; } return false;\n    }\n"
     for before, after in [
+        ("struct Timer { void cancelTimeout()", "struct Timer { void setTimeoutUS(unsigned) {} void cancelTimeout()"),
+        ("    void armLatchTimer(bool)", "    void kickSwapQueue() {}\n    void armLatchTimer(bool)"),
         ("static void native_legacy_frame_observed(", "[[maybe_unused]] static void native_legacy_frame_observed("),
         ("static void sheng_display_standby_wait_awake(void) {}",
          "static bool sheng_display_standby_wait_awake(void) {return true;}\n"
-         "static bool sheng_display_standby_can_scanout(void) {return true;}"),
+         "static bool sheng_display_standby_can_scanout(void) {return true;}\n"
+         "static bool sheng_display_standby_scanout_begin(void **t){*t=nullptr;return true;}\n"
+         "static void sheng_display_standby_scanout_end(void *){}"),
         ("    Display d;", "    Display d{};"),  # IOKit zero-initializes the driver.
         ("unsigned presentCalls = 0;", "bool failPresent=false; unsigned failMap=0, presentCalls=0;"),
         ("++gB.presentCalls;", "++gB.presentCalls; if(gB.failPresent)return false;"),
@@ -153,12 +158,14 @@ static uint64_t mach_absolute_time(){return nowNs;}
 static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *ns){*ns=t;}
 static void sheng_dpu_vblank_arm(bool){}
 static bool sheng_display_standby_can_scanout(void){return true;}
+static bool sheng_display_standby_scanout_begin(void **t){*t=nullptr;return true;}
+static void sheng_display_standby_scanout_end(void *){}
 enum {GpuTraceDisplayLatch,kCtlFlush=0};
 template<class... Args> void gpuTraceEvent(Args...){}
 struct Gate {
     struct Counter {
         uint32_t pendingStartCounter=0, lastFrameCounter=0;
-        bool pendingHasCounter=false, haveFrameCounter=false;
+        bool pendingHasCounter=false, haveFrameCounter=false, wakeRetryPending=false;
     } state,*ml=&state;
     struct Timer { unsigned us=0; void setTimeoutUS(unsigned n){us=n;} } timer,*latchTimer=&timer;
     bool latchRequest=true, backendActive=true, hasBackendLayout=false, gopHwVblank=false;
@@ -168,6 +175,7 @@ struct Gate {
     native_dpu::FetchLayout lastBackendLayout={};
     uint64_t latchStart=0;
     void armLatchTimer(bool){timer.setTimeoutUS(150);}
+    void retryVisibleSwap(){assert(false);}
     unsigned traceId(bool){return 0;}
 """
 
@@ -283,7 +291,7 @@ def latch(src, sources):
     head = head.replace("static_cast<MockRegs *>(c)->mdp[o] = v;",
                         "if(advanceOnWrite && o==sm8550_dpu9::ctlBase(0u)+sm8550_dpu9::kCtlFlush)"
                         " ++static_cast<MockRegs *>(c)->mdp[0x350ac]; static_cast<MockRegs *>(c)->mdp[o] = v;")
-    methods = section(src, "    bool flipLayers(", "    static bool validUbwcCoverage(")
+    methods = section(src, "    struct ScanoutAccess {", "    static bool validUbwcCoverage(")
     # Stop at the end of the gate. Success is the only path allowed to retire.
     methods += section(src, "    void latchTick() {", "        if(native_latch::finishLatch(")
     return (head + LATCH_MOCKS + methods + "        ++completed; latchRequest=false;\n    }\n};\n"

@@ -4,8 +4,8 @@
 
 Extract the pinned iPadOS 27 family queue implementation and the driver's
 swap, validation, retirement, cancellation and latch methods. The mock CPU
-clock, register bank and standby state are controlled by the test. Fixed
-mapped pages substitute for the allocator and GPU fences. Apple's external
+clock, register bank and standby state are controlled by the test. The real
+slot allocator uses mock physical mappings and GPU fences. Apple's external
 completeCurrentSwap() is a counter, ScanReturn tracks the expected hand-back.
 """
 import argparse
@@ -34,9 +34,13 @@ def family_harness(scripts):
         for key, offset in fields.items():
             queue = queue.replace("{" + c + "['" + key + "']}", str(offset))
     family = """
+struct IOService {};
+constexpr IOReturn kIOReturnUnsupported=-1;
+template<class... Args> void native_legacy_pm_observed(Args...) {}
 struct IOMobileFramebufferLegacy {
     unsigned char self[@SZ@]={};
     unsigned completions=0;
+    IOReturn setPowerState(unsigned long, IOService *) {return kIOReturnSuccess;}
     void place(OriginalLegacySwapRequest *req) {
         const void *p=&self[@HEAD@], *tail=req->raw+@NEXT@;
         memcpy(self+@HEAD@,&req,8);
@@ -90,15 +94,36 @@ void sheng_display_standby_notify(bool on) { if(on)++standby;else ++wakeCount; }
     helpers = helpers.replace('static bool PE_parse_boot_argn(const char *, void *out, int len) {',
                               'static bool PE_parse_boot_argn(const char *arg, void *out, int len) {'
                               ' if(!strcmp(arg,"offline-legacy-retire"))return false;')
+    helpers = helpers.replace('static bool native_legacy_prepare_scanout() { return true; }',
+                              'static bool prepareOk=true;'
+                              'static bool native_legacy_prepare_scanout() { return prepareOk; }')
     helpers = helpers.replace('return gNowUs * 24ULL;', 'return gNowUs * 1000ULL;')
     helpers = helpers.replace('static void sheng_display_standby_wait_awake(void) {}', """
 bool sheng_display_standby_wait_awake(void) { ++waitCount;return !asleep; }
 extern "C" bool sheng_display_standby_can_scanout(void) { return !asleep; }
+static bool sheng_display_standby_scanout_begin(void **t) {*t=nullptr;return !asleep;}
+static void sheng_display_standby_scanout_end(void *) {}
 """)
     helpers += """
 #include "NativeLatchSchedule.h"
+#include "TouchLid.h"
 #include <string>
 #include "NativeScanReturn.h"
+static uint64_t mapped[native_dpu::kMaxDirectSlots]={};
+static uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) {
+    assert(slot<native_dpu::kMaxDirectSlots && pages && count);
+    mapped[slot]=pages[0];
+    return 0x10000000u+slot*0x04000000u;
+}
+// SHENG_DPU9_HOST_TEST exposes a void** in place of the kernel descriptor.
+static bool retainCompanion(uint64_t pa,IOMemoryDescriptor **out,uint32_t *size,
+                            uint32_t *offset,uint32_t *pitch,uint32_t *flags) {
+    void *p=nullptr;
+    bool ok=native_dpu_retain_ubwc_companion(pa,&p,size,offset,pitch,flags);
+    *out=static_cast<IOMemoryDescriptor *>(p);
+    return ok;
+}
+#define native_dpu_retain_ubwc_companion retainCompanion
 static void absolutetime_to_nanoseconds(uint64_t time,uint64_t *ns){*ns=time;}
 static uint32_t native_legacy_scan_return[3]={}, native_legacy_latch_stats[3]={};
 static uint32_t native_legacy_swap_timeouts=0;
@@ -125,15 +150,18 @@ enum {GpuTraceDisplayLatch};
     bool gopVsyncPll=false,timedKickDeferred=false,stagedReady=false;
     unsigned latchCoarseOvershoots=0,kicks=0;
     unsigned traceId(const OriginalLegacySwapRequest*){return 0;}
-    int directSlot(OSObject *surf,IOMemoryDescriptor *mem,uint32_t,uint32_t,bool) {
-        ml->slots[8]={surf,mem,nullptr,0x18000000u,6048u,3u,mem->basePa,mem->basePa+4096u,
-                      mem->basePa+8192u,mem->basePa,{}};
-        return 8;
+    bool autoKick=false;
+    void kickSwapQueue(){
+        ++kicks;
+        if(autoKick && !transferred && pendingSwapRequest())
+            assert(kickOnceMultiLayer(pendingSwapRequest()));
     }
-    void kickSwapQueue(){++kicks;}
     void flipStagedNow(){assert(false);}
     bool gpuWroteLayers(const OriginalLegacySwapRequest*,const int*,unsigned,E1Snapshot*){return true;}
     void disarmFenceWatch(){}
+    bool fenceWatchArmed=false;
+    unsigned native_legacy_e1_stats[14]={};
+    void advanceStagedFence(){assert(false);}
     void clearStaged(){stagedRequest=nullptr; stagedSlot=-1;}
     Timer *fenceTimer=nullptr;
     struct Period { void reset(){} } periodEst;
@@ -145,9 +173,13 @@ enum {GpuTraceDisplayLatch};
 """
     display+=extract(source,'    struct MultiLayerLayerPlan {','    IOMemoryMap *mdpMap')
     display+=extract(source,'    struct Taken {','    // Keep the first successful fence snapshot')
+    display+=extract(source,'    void fenceTick(bool fromIrq=', '    void flipStagedNow()')
+    display+=extract(source,'    int directSlot(OSObject *surface,','    // Multi-layer GPU fence wait')
     display+=extract(source,'    void flip(uint32_t iova,','    // The slot that holds this surface')
     display+=extract(source,'    // Multi-layer direct scanout execution path.', '    void kickOnce() {')
     display+=extract(source,'    bool validateSwapMultiLayer(', '    bool validateSwap(')
+    display+=extract(source,'    IOReturn setPowerState(unsigned long ordinal,IOService *device)',
+                     '    // The explicit offline system-client').replace(' override', '')
     display+=extract(source,'    uint64_t pendingSwapTime;', '#if defined(NATIVE_LEGACY_CANCEL_SWAPS)')
     cancel=extract(source,'    bool cancelSwapsAfterTimeout() override {','\n    }\n#endif')+'\n    }\n'
     display+=cancel.replace(' override','').replace('if(latchRequest && phase1){Phase1Write update;obsInc(4);}', '')
@@ -157,6 +189,7 @@ enum {GpuTraceDisplayLatch};
     display=display.replace('__asm__ volatile("dsb sy" ::: "memory");','')
     req=extract(test,'static OriginalLegacySwapRequest makeMlReq(', 'int main() {')
 
+    helpers+='\nstatic void native_adreno_disarm_display_watch(){assert(false);}\n'
     return helpers, display + req
 
 
@@ -186,17 +219,22 @@ CASE = r"""
     IOSimpleLock lock{};
     Display::MultiLayerState state{};
     state.maxLayers=4; state.planLock=&lock;
-    state.slotMask=native_dpu::kDefaultSlotMaskMultiDpSafe;
     for(int i=0;i<4;++i)state.shownSlots[i]=state.pendingSlots[i]=state.stagedSlots[i]=-1;
     d.ml=&state;
     d.directBoot=false;
-    constexpr int oldSlot=11;
+    constexpr int oldSlot=0;
     const auto pa=layers[0].surface.first;
     IOMemoryDescriptor A(pa,bootBuf.size());
-    state.slots[oldSlot].memory=&A;
-    state.slots[oldSlot].iova=layers[0].iova;
+    FakeSurface initial(&A,3048,2032,stride,bootBuf.size(),0x42475241U,0);
+    state.slotMask=1u<<oldSlot;
+    assert(d.directSlot(&initial,&A)==oldSlot && mapped[oldSlot]==pa);
+    assert(state.slots[oldSlot].iova==layers[0].iova);
+    const bool pressure=c=="slotPressure" || c=="cancelRestore";
+    state.slotMask|=(1u<<8) | (pressure?0u:(1u<<3));
     d.shownSlot=state.shownSlots[0]=oldSlot;
-    state.curLayerState[0].active=state.valLayerState[0].active=true;
+    state.curLayerState[0]=state.valLayerState[0]={true,layers[0].format,layers[0].transfer,
+        stride,layers[0].geom,layers[0].video,layers[0].ubwc};
+    state.curBackground=state.valBackground=0xff000000u;
     state.lastFrameCounter=mock.mdp[0x350ac];
     state.haveFrameCounter=true;
     OriginalLegacySwapRequest prev{};
@@ -206,32 +244,66 @@ CASE = r"""
     OSObject *empty[4]={};
     uint32_t rects[4][4]={};
     auto req=makeMlReq(empty,rects,rects,0x8000000fu,0,0xff000000u,3048,2032);
-    assert(d.validateSwapMultiLayer(&req));
-    d.place(&req);
-    assert(d.pendingSwapRequest()==&req && d.validatedCount()==1);
-    const auto eventBase=gReleaseEvents;
     IOMemoryDescriptor B(0x950000000ull,bootBuf.size());
     FakeSurface bright(&B,3048,2032,stride,bootBuf.size(),0x42475241U,0);
     OSObject *pages[4]={&bright};
     uint32_t full[4][4]={{0,0,3048,2032}};
-    auto next=c=="solid" ? makeMlReq(empty,rects,rects,0x8000000fu,0,0xff778899u,3048,2032)
+    auto next=(c=="solid" || c=="wakePrepare") ? makeMlReq(empty,rects,rects,0x8000000fu,0,0xff778899u,3048,2032)
                           : makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
+    const bool directABC=c=="visibleCancel" || pressure;
+    if(directABC)req=next;
+    assert(d.validateSwapMultiLayer(&req));
+    d.place(&req);
+    assert(d.pendingSwapRequest()==&req && d.validatedCount()==1);
+    const auto eventBase=gReleaseEvents;
     auto show=[&](const char *phase) {
         printf("%s FLUSH=%08x count=%u blanked=%d old_busy=%d pin=%d shown=%d latch=%d pending=%d standby=%u releaseEvents=%u completed=%u scanback=%d overlap=%u\n",
            phase,mock.mdp[flushReg],mock.mdp[0x350ac],gDpu9.blanked,ops->scanoutBusy(ops->context,pa),
            d.isSlotPinned(oldSlot),d.shownSlot,d.latchRequest==&req,d.pendingSwapRequest()==&req,
            standby,gReleaseEvents-eventBase,d.completions,d.scanReturn.back(&A),native_legacy_scan_return[2]);
-        printf("MMIO=%u wake=%u wait=%u requestedOff=%u\n",mmio,wakeCount,waitCount,unsigned(gPanelBlanked));
+        printf("MMIO=%u wake=%u wait=%u requestedOff=%u panelOff=%u\n",mmio,wakeCount,waitCount,
+               unsigned(gPanelBlanked),unsigned(native_legacy_panel_off));
         fflush(stdout);
     };
+    auto checkTouch=[](bool allow) {
+        // Exercise the same panel word that the IRQ and feed paths consume.
+        touch_lid_gate gate=TOUCH_LID_GATE_INIT;
+        touch_lid_feed feed=TOUCH_LID_FEED_INIT;
+        const bool off=touch_panel_off_word(native_legacy_panel_off);
+        assert(touch_lid_gate_step(&gate,off)==(allow?TouchLidPass:TouchLidRelease));
+        assert(touch_lid_feed_step(&feed,off)==(allow?TouchLidFeed:TouchLidLift));
+        assert(touch_lid_gate_step(&gate,off)==(allow?TouchLidPass:TouchLidDrop));
+        assert(touch_lid_feed_step(&feed,off)==(allow?TouchLidFeed:TouchLidSkip));
+    };
+    auto cancel=[&]() {
+        gNowUs+=5000001;
+        assert(d.cancelSwapsAfterTimeout());
+        d.removeCancelled(); // The original family discards its own queue.
+        d.latchTick();
+        assert(!d.latchRequest && !d.transferred && !d.validatedCount());
+    };
+    auto enqueue=[&](OriginalLegacySwapRequest &r) {
+        assert(d.validateSwapMultiLayer(&r));
+        d.place(&r);
+        assert(d.kickOnceMultiLayer(&r));
+        assert(d.latchRequest==&r);
+    };
+    auto tick=[&](bool advance, bool clear) {
+        if(advance) ++mock.mdp[0x350ac];
+        if(clear) mock.mdp[flushReg]=0;
+        gNowUs+=8000;
+        d.latchTick();
+    };
     show("start");
+    if(c=="normal")checkTouch(true); // Validation is intent only.
     assert(ops->scanoutBusy(ops->context,pa) && d.isSlotPinned(oldSlot) && !d.scanReturn.back(&A));
     if(c=="sleep")asleep=true;
     const auto preIO=mmio;
     assert(d.kickOnceMultiLayer(&req));
     show("submit");
-    assert(waitCount==0 && gReleaseEvents==eventBase && !standby);
+    assert(waitCount==unsigned(directABC) && gReleaseEvents==eventBase && !standby);
     if(c=="reject" || c=="sleep") {
+        checkTouch(true);
         assert(!mock.mdp[flushReg] && mmio==preIO && !standby);
         assert(d.isSlotPinned(oldSlot) && ops->scanoutBusy(ops->context,pa));
         assert(!d.pendingSwapRequest() && !d.latchRequest && !d.transferred && d.completions==1);
@@ -246,7 +318,168 @@ CASE = r"""
         d.latchTick();
         show("recovered");
         assert(d.completions==2 && d.scanReturn.back(&A) && d.shownSlot==8 && !standby);
+        checkTouch(true);
         puts("PASS unsubmitted black dropped without touching hardware or releasing A; next bright succeeded");
+        return 0;
+    }
+    if(c=="lostCancel") {
+        // A real counter was observed before cancellation. Losing it for
+        // the next black swap must not demote this display to FLUSH-only.
+        cancel();
+        mock.mdp[0x3526c]=0;
+        assert(counter()==0);
+        auto black2=makeMlReq(empty,rects,rects,0x8000000fu,0,0xff000000u,3048,2032);
+        enqueue(black2);
+        tick(false,true);
+        show("cancelled-no-counter");
+        assert(d.isSlotPinned(oldSlot) && ops->scanoutBusy(ops->context,pa));
+        assert(!d.completions && !standby && gReleaseEvents==eventBase);
+        assert(d.scanReturn.lastShown()==&A && !d.scanReturn.back(&A));
+        mock.mdp[0x3526c]=1;
+        tick(false,true); // First valid value is only a baseline.
+        assert(d.isSlotPinned(oldSlot) && !d.completions && !standby);
+        tick(true,true);
+        assert(!d.isSlotPinned(oldSlot) && !ops->scanoutBusy(ops->context,pa));
+        assert(d.completions==1 && standby==1 && gReleaseEvents==eventBase+1u);
+        assert(d.scanReturn.back(&A) && native_legacy_scan_return[1]==1 && !native_legacy_scan_return[2]);
+        return 0;
+    }
+    if(c=="pmCancel") {
+        assert(d.setPowerState(0,nullptr)==kIOReturnSuccess);
+        checkTouch(false);
+        cancel();
+        show("explicit-pm-off");
+        checkTouch(false); // A swap cancellation cannot undo an explicit PM request.
+        assert(d.setPowerState(1,nullptr)==kIOReturnSuccess);
+        checkTouch(true);
+        return 0;
+    }
+    if(c.rfind("wake",0)==0 || c=="pmBlocked" || c=="pmAtLatch") {
+        tick(true,true);
+        assert(d.completions==1 && !d.pendingSwapRequest() && standby==1 && !wakeCount);
+        assert(gDpu9.blanked && gPanelBlanked && d.shownSlot==-1);
+        checkTouch(false);
+        const bool blocked=c=="pmBlocked";
+        if(blocked)assert(d.setPowerState(0,nullptr)==kIOReturnSuccess);
+        if(blocked) {
+            const auto before=mmio;
+            asleep=true;
+            assert(d.validateSwapMultiLayer(&next));
+            assert(!wakeCount);
+            d.place(&next);
+            assert(d.kickOnceMultiLayer(&next));
+            show("unsubmitted-wake");
+            assert(mmio==before && !mock.mdp[flushReg] && !state.wakeRetryPending);
+            assert(d.completions==2 && d.shownSlot==-1 && !d.latchRequest && !d.pendingSwapRequest());
+            assert(!d.isSlotPinned(8) && !ops->scanoutBusy(ops->context,B.basePa));
+            assert(gPanelBlanked);
+            checkTouch(false);
+            asleep=false;
+            assert(d.setPowerState(1,nullptr)==kIOReturnSuccess);
+            // Neither PM-on nor a later frame tick makes the rejected swap visible.
+            for(unsigned i=0;i<600;++i)tick(true,true);
+            assert(gDpu9.blanked && gPanelBlanked && d.completions==2);
+            checkTouch(false);
+        }
+        const auto wakes=wakeCount;
+        const auto finished=d.completions;
+        auto fresh=makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
+        auto &retry=blocked?fresh:next;
+        assert(d.validateSwapMultiLayer(&retry));
+        assert(wakeCount==wakes+1 && gPanelBlanked);
+        checkTouch(false); // Asking hardware to wake is not an acknowledgement.
+        d.place(&retry);
+        if(c.rfind("wake",0)==0) {
+            // There is exactly one bright request. A timer must revive it,
+            // without a second request, touch, or manual queue kick.
+            const auto before=mmio;
+            d.autoKick=true;
+            prepareOk=c!="wakeRetry" && c!="wakePrepare";
+            asleep=prepareOk;
+            assert(d.kickOnceMultiLayer(&retry));
+            auto pending=[&](unsigned delay) {
+                assert(gPanelBlanked && gDpu9.blanked && d.completions==finished && mmio==before);
+                assert(state.wakeRetryPending && state.wakeRetryRequest==&retry);
+                // Neither a queued fence timer nor a late GPU IRQ owns this head.
+                const unsigned kicks=d.kicks;
+                d.fenceTick(false);
+                d.fenceTick(true);
+                assert(d.kicks==kicks && state.wakeRetryPending);
+                assert(d.pendingSwapRequest()==&retry && d.transferred && !d.latchRequest);
+                assert(d.latchTimer->us==delay && !mock.mdp[flushReg]);
+                assert(!d.isSlotPinned(8) && !ops->scanoutBusy(ops->context,B.basePa));
+                checkTouch(false);
+                gNowUs+=delay;
+            };
+            assert(waitCount==unsigned(asleep));
+            pending(8000);
+            if(c=="wakeCancel") {
+                cancel();
+                asleep=false;
+                tick(true,true);
+                assert(!d.pendingSwapRequest() && !state.wakeRetryPending && !state.wakeRetryRequest);
+                assert(gPanelBlanked && d.completions==finished && mmio==before && waitCount==1);
+                checkTouch(false);
+                return 0;
+            }
+            if(c=="wakePM" || c=="wakeBlack") {
+                auto off=makeMlReq(empty,rects,rects,0x8000000fu,0,0xff000000u,3048,2032);
+                if(c=="wakePM")assert(d.setPowerState(0,nullptr)==kIOReturnSuccess);
+                else {
+                    assert(d.validateSwapMultiLayer(&off));
+                    d.append(&retry,&off);
+                }
+                asleep=false;
+                d.latchTick();
+                assert(!state.wakeRetryPending && !state.wakeRetryRequest && d.completions==finished+1u);
+                assert(gPanelBlanked && waitCount==1);
+                if(c=="wakeBlack") {
+                    assert(d.pendingSwapRequest()==&off && d.latchRequest==&off);
+                    tick(true,true);
+                    assert(d.completions==finished+2u && !d.pendingSwapRequest());
+                } else assert(!d.pendingSwapRequest() && mmio==before);
+                checkTouch(false);
+                return 0;
+            }
+            if(c=="wakeExhaust" || c=="wakeTimeout") {
+                d.latchTick();
+                pending(32000);
+                d.latchTick();
+                pending(128000);
+            }
+            if(c=="wakeExhaust") {
+                d.latchTick();
+                assert(d.completions==finished+1u && !state.wakeRetryPending && !state.wakeRetryRequest);
+                assert(!d.pendingSwapRequest() && !d.transferred && !d.latchRequest);
+                asleep=false;
+                tick(true,true);
+                assert(gPanelBlanked && waitCount==4 && mmio==before);
+                checkTouch(false);
+                return 0;
+            }
+            prepareOk=true;
+            asleep=false;
+            d.latchTick();
+            assert(!state.wakeRetryPending && d.kicks && d.latchRequest==&retry);
+        } else {
+            assert(d.kickOnceMultiLayer(&retry) && d.latchRequest==&retry);
+        }
+        assert(gPanelBlanked && mock.mdp[flushReg]);
+        checkTouch(false);
+        tick(false,true);
+        assert(d.completions==finished && gPanelBlanked);
+        checkTouch(false);
+        if(c=="pmAtLatch")assert(d.setPowerState(0,nullptr)==kIOReturnSuccess);
+        tick(true,true);
+        show("visible-again");
+        assert(d.completions==finished+1 && d.shownSlot==(c=="wakePrepare"?-1:8));
+        assert(!d.latchRequest && !d.pendingSwapRequest() && !state.wakeRetryRequest);
+        assert(!gDpu9.blanked && !gPanelBlanked);
+        if(c=="pmAtLatch") {
+            checkTouch(false); // PM-off wins even when hardware confirms the bright frame.
+            assert(d.setPowerState(1,nullptr)==kIOReturnSuccess);
+        }
+        checkTouch(true);
         return 0;
     }
     if(c=="quick" || c=="solid") {
@@ -262,11 +495,8 @@ CASE = r"""
     d.latchTick(); show("late");
     assert(gReleaseEvents==eventBase && !standby);
     if(c=="cancel") {
-        gNowUs+=5000000;
-        assert(d.cancelSwapsAfterTimeout());
-        // The family now removes the cancelled swap itself.
-        d.removeCancelled();
-        d.latchTick();show("cancelled");
+        cancel();show("cancelled");
+        checkTouch(true);
         assert(!d.latchRequest && !d.completions && !standby && !d.transferred && !d.validatedCount());
         assert(d.isSlotPinned(oldSlot) && ops->scanoutBusy(ops->context,pa));
         assert(!d.scanReturn.back(&A) && !state.pendingHasCounter);
@@ -279,9 +509,128 @@ CASE = r"""
         d.latchTick();
         show("new-after-cancel");
         assert(d.completions==1 && d.shownSlot==8 && !standby && !ops->scanoutBusy(ops->context,pa));
+        assert(d.scanReturn.back(&A) && native_legacy_scan_return[1]==1 && !native_legacy_scan_return[2]);
         puts("PASS cancellation did not retire unconfirmed black; next bright recovered");
         return 0;
     }
+    const bool endBlack=c=="brightCancelBlack";
+    const bool restoreBlack=c=="blankPressure";
+    if(c=="brightCancel" || c=="lateBright" || c=="brightAck" || directABC || endBlack || restoreBlack) {
+        if(!directABC) {
+            tick(true,true);
+            assert(d.completions==1 && standby==1 && !d.isSlotPinned(oldSlot));
+            if(restoreBlack)state.slotMask=1u<<8;
+            enqueue(next);
+        }
+        assert(d.isSlotPinned(8) && ops->scanoutBusy(ops->context,B.basePa));
+        if(c=="brightCancel" || directABC || endBlack || restoreBlack) {
+            // Hardware consumed B. The CPU did not see the frame because
+            // the monitor became unavailable before it polled.
+            mock.mdp[0x3526c]=0;
+            tick(true,true);
+            assert(d.latchRequest==(directABC?&req:&next));
+            cancel();
+            mock.mdp[0x3526c]=1;
+        } else if(c=="lateBright") {
+            // Hardware consumed B just after the family cancelled it.
+            cancel();
+            tick(true,true);
+        } else {
+            tick(true,true); // No cancellation, normal ACK as a control.
+            assert(d.shownSlot==8);
+        }
+        const auto releases=gReleaseEvents;
+        const auto finished=d.completions;
+        assert(finished==(directABC?0u:c=="brightAck"?2u:1u));
+        IOMemoryDescriptor C(0x960000000ull,bootBuf.size());
+        FakeSurface brightC(&C,3048,2032,stride,bootBuf.size(),0x42475241U,0);
+        OSObject *pagesC[4]={&brightC};
+        auto third=endBlack ? makeMlReq(empty,rects,rects,0x8000000fu,0,0xff000000u,3048,2032)
+                            : makeMlReq(pagesC,full,full,0x8000000fu,0,0xff000000u,3048,2032);
+        const bool pinnedBefore=d.isSlotPinned(8) && ops->scanoutBusy(ops->context,B.basePa);
+        enqueue(third);
+        if(pressure || restoreBlack) {
+            // Replay the last confirmed image (A or zero layers). B may
+            // have been scanned ahead of cancellation. No free slot exists.
+            auto previous=[&]() {
+                assert(d.completions==finished && d.scanReturn.back(&A)==restoreBlack);
+                assert(d.shownSlot==(restoreBlack?-1:oldSlot));
+                assert(d.isSlotPinned(oldSlot)==!restoreBlack);
+                assert(ops->scanoutBusy(ops->context,pa)==!restoreBlack);
+                assert(d.scanReturn.lastShown()==(restoreBlack?static_cast<const void*>(&d.scanBlank):&A));
+                checkTouch(!restoreBlack);
+            };
+            auto protectedAB=[&]() {
+                previous();
+                assert(d.isSlotPinned(8) && ops->scanoutBusy(ops->context,B.basePa));
+                assert(A.prepared==1 && B.prepared==1 && !C.prepared);
+                assert(mapped[oldSlot]==pa && mapped[8]==B.basePa);
+                assert(state.cancelledMask & (1u<<8));
+            };
+            assert(pinnedBefore && state.restoringScanout && mock.mdp[flushReg]);
+            protectedAB();
+            if(c=="cancelRestore") {
+                cancel();
+                assert(!state.restoringScanout);
+                protectedAB();
+                // Hardware can still finish the cancelled restore. It must
+                // not retire the cancelled request or release B on its own.
+                tick(true,true);
+                protectedAB();
+                enqueue(third);
+                assert(state.restoringScanout && mock.mdp[flushReg]);
+            }
+            const auto oldKicks=d.kicks;
+            tick(false,true); // FLUSH clear alone is insufficient to reclaim B.
+            protectedAB();
+            assert(d.latchRequest==&third && state.restoringScanout);
+            tick(true,true);
+            assert(!state.restoringScanout && !state.cancelledMask && !d.latchRequest);
+            assert(d.kicks>oldKicks && !d.transferred && d.pendingSwapRequest()==&third);
+            previous();
+            assert(!d.isSlotPinned(8) && !ops->scanoutBusy(ops->context,B.basePa));
+            // Simulate the queue's second kick. Only now may the actual
+            // allocator unprepare B and replace its IOVA mapping with C.
+            assert(d.kickOnceMultiLayer(&third));
+            assert(!state.restoringScanout && d.latchRequest==&third && mock.mdp[flushReg]);
+            assert(!B.prepared && B.retains==1 && bright.retains==1);
+            assert(C.prepared==1 && mapped[8]==C.basePa && d.isSlotPinned(8));
+            assert(ops->scanoutBusy(ops->context,C.basePa));
+            tick(false,true);
+            previous();
+            tick(true,true);
+            tick(false,false);
+            assert(d.completions==finished+1u && d.shownSlot==8 && !d.pendingSwapRequest());
+            assert(d.scanReturn.back(&A) && d.scanReturn.lastShown()==&C && !native_legacy_scan_return[2]);
+            assert(!d.isSlotPinned(oldSlot) && !ops->scanoutBusy(ops->context,pa));
+            assert(d.isSlotPinned(8) && ops->scanoutBusy(ops->context,C.basePa));
+            checkTouch(true);
+            return 0;
+        }
+        show("third-pending");
+        printf("B pinned=%d busy=%d protectedBeforeC=%d\n",d.isSlotPinned(8),
+               ops->scanoutBusy(ops->context,B.basePa),pinnedBefore);
+        fflush(stdout);
+        assert(pinnedBefore && d.isSlotPinned(8) && ops->scanoutBusy(ops->context,B.basePa));
+        if(!endBlack)assert(d.isSlotPinned(3) && ops->scanoutBusy(ops->context,C.basePa));
+        tick(false,true);
+        assert(d.isSlotPinned(8) && ops->scanoutBusy(ops->context,B.basePa));
+        if(directABC) {
+            assert(d.isSlotPinned(oldSlot) && ops->scanoutBusy(ops->context,pa));
+            assert(d.scanReturn.lastShown()==&A && !d.scanReturn.back(&A));
+        }
+        assert(gReleaseEvents==releases && d.completions==finished);
+        tick(true,true);
+        tick(false,false);
+        assert(d.completions==finished+1u && gReleaseEvents==releases+1u && d.shownSlot==(endBlack?-1:3));
+        assert(!d.isSlotPinned(8) && !ops->scanoutBusy(ops->context,B.basePa));
+        assert(!d.isSlotPinned(oldSlot) && !ops->scanoutBusy(ops->context,pa));
+        if(directABC)assert(d.scanReturn.back(&A) && native_legacy_scan_return[1]==1 && !native_legacy_scan_return[2]);
+        if(!endBlack)assert(d.isSlotPinned(3) && ops->scanoutBusy(ops->context,C.basePa));
+        checkTouch(!endBlack);
+        return 0;
+    }
+    checkTouch(true);
     mock.mdp[flushReg]=0;
     gNowUs+=8000;
     d.latchTick(); show("flush-clear");
@@ -321,6 +670,7 @@ CASE = r"""
     assert(gReleaseEvents==eventBase+1u);
     if(bad)return 1;
     const bool quick=c=="quick" || c=="solid";
+    checkTouch(quick);
     if(d.completions!=1 || !d.scanReturn.back(&A) || d.isSlotPinned(oldSlot) || d.pendingSwapRequest()!=(quick?&next:nullptr) ||
        ops->scanoutBusy(ops->context,pa) || standby!=unsigned(!quick) || native_legacy_scan_return[2])return 2;
     if(quick) {
@@ -366,7 +716,11 @@ def main():
     parser.add_argument('--overlay', type=Path, help='optional local overlay on the materialized sources')
     parser.add_argument('--asan', action='store_true')
     args = parser.parse_args()
-    cases = ('normal', 'lost', 'quick', 'reject', 'sleep', 'midSleep', 'snapshot', 'solid', 'cancel')
+    cases = ('normal', 'lost', 'quick', 'reject', 'sleep', 'midSleep', 'snapshot', 'solid', 'cancel',
+             'lostCancel', 'brightCancel', 'lateBright', 'brightAck', 'pmCancel',
+             'visibleCancel', 'brightCancelBlack', 'wakeTimeout', 'wakePrepare', 'wakeRetry',
+             'wakeCancel', 'wakePM', 'wakeBlack', 'wakeExhaust', 'pmBlocked', 'pmAtLatch',
+             'slotPressure', 'cancelRestore', 'blankPressure')
     with tempfile.TemporaryDirectory(prefix='sheng-black-') as folder:
         src = Path(folder) / 'black.cpp'
         exe = src.with_suffix('.exe' if os.name == 'nt' else '')
@@ -383,12 +737,16 @@ def main():
                 if (tree / sub).is_dir():
                     flags.extend(['-I', str(tree / sub)])
         subprocess.run([os.environ.get('CXX', 'c++'), *flags, str(src), '-o', str(exe)], check=True)
+        failures = []
         for case in cases:
             result = subprocess.run([str(exe), case], capture_output=True, timeout=15)
             if result.returncode != 0:
-                raise RuntimeError(f'{case} failed ({result.returncode})\n'
-                                   + (result.stdout + result.stderr).decode(errors='replace'))
-            print(f'PASS active scanout to black: {case}')
+                failures.append(f'{case} failed ({result.returncode})\n'
+                                + (result.stdout + result.stderr).decode(errors='replace'))
+            else:
+                print(f'PASS active scanout to black: {case}')
+        if failures:
+            raise RuntimeError('\n'.join(failures))
 
 
 if __name__ == '__main__':

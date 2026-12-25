@@ -327,18 +327,31 @@ struct Vig0QosSnapshot {
     uint32_t opModeBase;
 };
 
-// Lock-free 3-stage preparing -> armed -> shown scanout-busy tracker.
-// Tracks both first PA and anchor PA (for UBWC companion descriptors) so GPU
-// writers never overwrite a buffer that is queued, armed, or currently scanning.
+// Lock-free GPU readers follow preparing -> armed -> retained -> shown.
+// All writers, including preparing reservations, serialize with hwLock().
 struct ScanoutBusyTracker {
-    static constexpr unsigned kCap = native_dpu::kMaxLayers * 2u;
+    static constexpr unsigned kCap = native_dpu::kMaxLayers * 4u;
+    static constexpr unsigned kRetainedCap = native_dpu::kMaxDirectSlots * 4u;
     volatile uint64_t prep[kCap] = {};
     volatile uint64_t armed[kCap] = {};
     volatile uint64_t shown[kCap] = {};
+    volatile uint64_t retained[kRetainedCap] = {};
     volatile uint32_t prepCount = 0u;
     volatile uint32_t armedCount = 0u;
     volatile uint32_t shownCount = 0u;
+    volatile uint32_t retainedCount = 0u;
     volatile uint32_t activeCount = 0u;
+    volatile uint64_t generation = 0u;
+    // Only a short in-memory update is marked odd. Never span MMIO, a lock
+    // acquisition or a producer callback with the publication in progress.
+    struct Update {
+        volatile uint64_t &seq;
+        uint64_t start;
+        explicit Update(volatile uint64_t &s) : seq(s), start(__atomic_load_n(&s, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&seq, start + 1u, __ATOMIC_RELAXED);
+        }
+        ~Update() { __atomic_store_n(&seq, start + 2u, __ATOMIC_RELEASE); }
+    };
     native_dpu::SurfaceKey shownKeys[native_dpu::kMaxLayers] = {};
     native_dpu::SurfaceKey armedKeys[native_dpu::kMaxLayers] = {};
     uint32_t shownKeyCount = 0u;
@@ -350,8 +363,11 @@ struct ScanoutBusyTracker {
     static uint32_t packPAs(const native_dpu::SurfaceKey *keys, uint32_t count, uint64_t out[kCap]) {
         uint32_t n = 0u;
         for (uint32_t i = 0; i < count && i < native_dpu::kMaxLayers; ++i) {
-            if (keys[i].first && n < kCap) out[n++] = keys[i].first;
-            if (keys[i].anchorPa && keys[i].anchorPa != keys[i].first && n < kCap) out[n++] = keys[i].anchorPa;
+            const auto &k = keys[i];
+            if (k.first) out[n++] = k.first;
+            if (k.anchorPa && k.anchorPa != k.first) out[n++] = k.anchorPa;
+            if (k.middle && k.middle != k.first) out[n++] = k.middle;
+            if (k.last && k.last != k.middle && k.last != k.first) out[n++] = k.last;
         }
         return n;
     }
@@ -361,31 +377,56 @@ struct ScanoutBusyTracker {
         for (uint32_t i = 0; i < n && i < kCap; ++i) {
             __atomic_store_n(&dst[i], src[i], __ATOMIC_RELEASE);
         }
-        for (uint32_t i = n; i < kCap; ++i) {
-            __atomic_store_n(&dst[i], 0ull, __ATOMIC_RELEASE);
-        }
+        // Only the published prefix is live. Clearing a set never walks its capacity.
         __atomic_store_n(&dstCount, n, __ATOMIC_RELEASE);
     }
 
     void setPreparing(const native_dpu::SurfaceKey *keys, uint32_t count) {
         uint64_t tmp[kCap] = {};
         const uint32_t n = (keys && count) ? packPAs(keys, count, tmp) : 0u;
+        Update update(generation);
         storeSet(prep, prepCount, tmp, n);
     }
 
-    void arm(const native_dpu::SurfaceKey *keys, uint32_t count) {
+    bool hasRetained() const {
+        return __atomic_load_n(&retainedCount, __ATOMIC_ACQUIRE) != 0u;
+    }
+
+    // A cancelled swap or unpolled cursor can already be on screen. Append its
+    // addresses before overwriting armed. Repeated updates reuse the same entries.
+    bool retainArmed() {
+        uint32_t n = __atomic_load_n(&retainedCount, __ATOMIC_RELAXED);
+        const uint32_t ac = __atomic_load_n(&armedCount, __ATOMIC_RELAXED);
+        for (uint32_t i = 0; i < ac; ++i) {
+            const auto pa = __atomic_load_n(&armed[i], __ATOMIC_RELAXED);
+            uint32_t j = 0u;
+            while (j < n && __atomic_load_n(&retained[j], __ATOMIC_RELAXED) != pa) ++j;
+            if (j < n) continue;
+            // Leave the old prefix and armed set published on failure.
+            if (n == kRetainedCap) return false;
+            __atomic_store_n(&retained[n++], pa, __ATOMIC_RELAXED);
+        }
+        __atomic_store_n(&retainedCount, n, __ATOMIC_RELEASE);
+        return true;
+    }
+
+    bool arm(const native_dpu::SurfaceKey *keys, uint32_t count) {
         uint64_t tmp[kCap] = {};
         const uint32_t n = (keys && count) ? packPAs(keys, count, tmp) : 0u;
+        Update update(generation);
+        if (armedPending && !retainArmed()) return false;
         armedKeyCount = count < native_dpu::kMaxLayers ? count : native_dpu::kMaxLayers;
         for (uint32_t i = 0; i < armedKeyCount; ++i) armedKeys[i] = keys[i];
         storeSet(armed, armedCount, tmp, n);
         armedPending = true;
         // Once armed is published, preparing reservation is superseded.
         storeSet(prep, prepCount, tmp, 0u);
+        return true;
     }
 
     bool promoteArmedToShown() {
         if (!armedPending) return false;
+        Update update(generation);
         armedPending = false;
         const uint32_t ac = __atomic_load_n(&armedCount, __ATOMIC_ACQUIRE);
         const bool hadShown = __atomic_load_n(&shownCount, __ATOMIC_ACQUIRE) != 0u;
@@ -399,20 +440,25 @@ struct ScanoutBusyTracker {
         storeSet(shown, shownCount, tmp, ac);
         storeSet(armed, armedCount, tmp, 0u);
         __atomic_store_n(&activeCount, shownKeyCount, __ATOMIC_RELEASE);
-        return hadShown;
+        const bool hadRetained = hasRetained();
+        if (hadRetained) __atomic_store_n(&retainedCount, 0u, __ATOMIC_RELEASE);
+        return hadShown || hadRetained;
     }
 
     // A new preparation can belong to the *next* frame. Retiring scanout
     // must not drop its reservation.
     bool clearScanout() {
+        Update update(generation);
         armedPending = false;
-        const bool had = (__atomic_load_n(&armedCount, __ATOMIC_ACQUIRE) |
+        const bool had = (__atomic_load_n(&retainedCount, __ATOMIC_ACQUIRE) |
+                          __atomic_load_n(&armedCount, __ATOMIC_ACQUIRE) |
                           __atomic_load_n(&shownCount, __ATOMIC_ACQUIRE)) != 0u;
         uint64_t z[kCap] = {};
         shownKeyCount = 0u;
         armedKeyCount = 0u;
         storeSet(armed, armedCount, z, 0u);
         storeSet(shown, shownCount, z, 0u);
+        __atomic_store_n(&retainedCount, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&activeCount, 0u, __ATOMIC_RELEASE);
         return had;
     }
@@ -425,17 +471,28 @@ struct ScanoutBusyTracker {
 
     bool isBusy(uint64_t pa) const {
         if (!pa) return false;
-        auto scan = [pa](const volatile uint64_t *arr, const volatile uint32_t &cnt) -> bool {
+        auto scan = [pa](const auto &arr, const volatile uint32_t &cnt) -> bool {
             const uint32_t n = __atomic_load_n(&cnt, __ATOMIC_ACQUIRE);
-            for (uint32_t i = 0; i < n && i < kCap; ++i) {
+            for (uint32_t i = 0; i < n; ++i) {
+#if defined(SHENG_DPU9_HOST_TEST) && defined(SHENG_DPU9_HOST_SCAN)
+                SHENG_DPU9_HOST_SCAN(i);
+#endif
                 if (__atomic_load_n(&arr[i], __ATOMIC_ACQUIRE) == pa) return true;
             }
             return false;
         };
-        // Follow the handoff order. If an acquire sees the source cleared,
-        // the destination was already published before that release, even
-        // when the reader had sampled the old nonzero source count.
-        return scan(prep, prepCount) || scan(armed, armedCount) || scan(shown, shownCount);
+        // A page can move behind a reader (A B C -> B C). A miss is valid
+        // only across one stable generation. Acquire reads of the published
+        // counts and addresses pair with the release stores after marking odd.
+        // Never spin waiting for an interrupted display writer on the GPU path.
+        for (unsigned attempt = 0; attempt < 2; ++attempt) {
+            const auto before = __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
+            if (before & 1u) continue;
+            if (scan(prep, prepCount) || scan(armed, armedCount) ||
+                scan(retained, retainedCount) || scan(shown, shownCount)) return true;
+            if (__atomic_load_n(&generation, __ATOMIC_RELAXED) == before) return false;
+        }
+        return true;
     }
 
     uint32_t copyActive(native_dpu::SurfaceKey *out, uint32_t maxKeys) const {
@@ -456,6 +513,7 @@ struct Dpu9State {
     bool started = false;
     bool blanked = false;
     bool blankPending = false;
+    bool haveFrameCounter = false;
     uint32_t blankStart = 0u;
     bool srcSplit = false;
     bool lmBlendInited = false;
@@ -953,8 +1011,10 @@ static void programPipeRec1(Dpu9State &st, const sm8550_dpu9::rm::Assign &a,
 static void cleanupRemovedPipes(Dpu9State &st, uint32_t newPipeMask, uint32_t newMrMask,
                                 bool dpActive, uint32_t &extraFlushMask) {
     for (unsigned pi = 0; pi < sm8550_dpu9::kPipeCount; ++pi) {
-        if (sm8550_dpu9::rm::isDma45(pi) && dpActive) continue;
         const uint32_t bit = 1u << pi;
+        // DP can announce its claim before acquiring hwLock(). A pipe still
+        // owned by CTL_0 must participate in the removal FLUSH in that window.
+        if (sm8550_dpu9::rm::isDma45(pi) && dpActive && !(st.usedPipeMask & bit)) continue;
         if ((st.usedMrMask & bit) && !(newMrMask & bit)) {
             st.io.wrMdp(st.io.cookie, sm8550_dpu9::ssppBase(pi) + kSsppMultirectOp, 0u);
             extraFlushMask |= sm8550_dpu9::rm::ctlFlushBit(pi);
@@ -1021,7 +1081,9 @@ static void programCtl0Mixers(Dpu9State &st, const sm8550_dpu9::rm::Plan &plan,
     st.io.barrier(st.io.cookie);
     st.io.wrMdp(st.io.cookie, ctl + sm8550_dpu9::kCtlFlush, flushMask);
     st.io.barrier(st.io.cookie);
-    st.pendingFlushMask = flushMask;
+    // A cancelled commit can still have pending pipe bits after the layout
+    // changes. Track them without reprogramming the removed pipes.
+    st.pendingFlushMask |= flushMask;
 }
 
 static bool dpu9Start(void *ctx, uint32_t width, uint32_t height, uint32_t hz) {
@@ -1132,6 +1194,7 @@ static bool dpu9Start(void *ctx, uint32_t width, uint32_t height, uint32_t hz) {
     st->started = true;
     st->blanked = false;
     st->blankPending = false;
+    st->haveFrameCounter = false;
     st->blankStart = 0u;
     st->hasLayout = false;
     st->pendingFlushMask = 0u;
@@ -1146,6 +1209,7 @@ static void dpu9Stop(void *ctx) {
     hwLock();
     st->started = false;
     st->blankPending = false;
+    st->haveFrameCounter = false;
     st->blankStart = 0u;
     st->hasLayout = false;
     st->ubwcReady = false;
@@ -1170,7 +1234,7 @@ static bool dpu9CanScanout(void *ctx, const native_dpu::LayerDesc *layers, uint3
     return st && validateAndPlan(*st, layers, layerCount, plan);
 }
 
-static uint32_t frameTokenLocked(const Dpu9State *st) {
+static uint32_t frameTokenLocked(Dpu9State *st) {
     uint32_t token = 0u;
     if (st->started && (!st->blanked || st->blankPending) && st->io.rdMdp) {
         const auto read = [&](uint32_t reg) {
@@ -1183,6 +1247,7 @@ static uint32_t frameTokenLocked(const Dpu9State *st) {
             // ABI v2 uses zero for unavailable. Equality is only compared within
             // one pending flip, so wrap must differ from both adjacent frames.
             token = raw ? raw : 0x80000000u;
+            st->haveFrameCounter = true;
         }
     }
     return token;
@@ -1212,8 +1277,6 @@ static bool dpu9PresentWithBackground(void *ctx, const native_dpu::LayerDesc *la
         }
     }
 
-    initLmBlendStages(*st);
-
     // Collect active surface keys for armed scanout-busy tracking.
     native_dpu::SurfaceKey keys[native_dpu::kMaxLayers]{};
     uint32_t keyCount = 0u;
@@ -1229,7 +1292,11 @@ static bool dpu9PresentWithBackground(void *ctx, const native_dpu::LayerDesc *la
     // read the old addresses until this FLUSH is consumed. Preserve both
     // shown and armed keys (including an unpolled cursor) until then.
     const bool black = !layerCount && !(backgroundArgb & 0x00ffffffu);
-    if (!black) st->busy.arm(keys, keyCount);
+    if (!black && !st->busy.arm(keys, keyCount)) {
+        hwUnlock();
+        return false;
+    }
+    initLmBlendStages(*st);
 
     if (reusePlan) {
         // Same-layout fast flip: address writes + CTL_FLUSH only (2 passes: REC0 then REC1).
@@ -1254,7 +1321,7 @@ static bool dpu9PresentWithBackground(void *ctx, const native_dpu::LayerDesc *la
         st->io.barrier(st->io.cookie);
         st->io.wrMdp(st->io.cookie, ctl + sm8550_dpu9::kCtlFlush, flushMask);
         st->io.barrier(st->io.cookie);
-        st->pendingFlushMask = flushMask;
+        st->pendingFlushMask |= flushMask;
         ++st->fastFlips;
     } else {
         uint32_t extraFlush = 0u;
@@ -1286,7 +1353,7 @@ static bool dpu9PresentWithBackground(void *ctx, const native_dpu::LayerDesc *la
     if (anyUbwc) ++st->ubwcFlips;
     st->blanked = black;
     st->blankPending = black;
-    st->blankStart = black ? frameTokenLocked(st) : 0u;
+    st->blankStart = (black || st->busy.hasRetained()) ? frameTokenLocked(st) : 0u;
     ++st->presents;
     if (outLatchHint && st->io.nowAbs) *outLatchHint = st->io.nowAbs(st->io.cookie);
     syncUbwcDiag();
@@ -1322,12 +1389,12 @@ static bool dpu9PollLatched(void *ctx, uint64_t *outConfirmAbs) {
         hwUnlock();
         return false;
     }
-    // Direct blank() users may poll without the framebuffer's frame gate.
-    // Keep polling non-blocking, even when a valid counter disappears.
-    if (st->blankPending) {
+    // A direct blank or replacement of an unconfirmed page must also wait for
+    // a boundary. Cancellation cannot turn a counted display into FLUSH-only.
+    if (st->blankPending || st->busy.hasRetained()) {
         const uint32_t now = frameTokenLocked(st);
         if (now && !st->blankStart) st->blankStart = now;
-        if (st->blankStart && (!now || now == st->blankStart)) {
+        if (st->haveFrameCounter && (!now || now == st->blankStart)) {
             hwUnlock();
             return false;
         }
@@ -1347,11 +1414,16 @@ static bool dpu9PollLatched(void *ctx, uint64_t *outConfirmAbs) {
 }
 
 static uint32_t dpu9FrameCounter(void *ctx) {
-    auto *st = static_cast<const Dpu9State *>(ctx);
+    auto *st = static_cast<Dpu9State *>(ctx);
     if (!st) return 0u;
     // Serialize MMIO with stop and blank. Never sleep waiting for a frame here.
     hwLock();
     const uint32_t token = frameTokenLocked(st);
+    // The frontend does not call pollLatched until it sees a boundary.
+    // Share its first valid sample after a temporary counter outage.
+    if (token && !st->blankStart && (st->blankPending || st->busy.hasRetained())) {
+        st->blankStart = token;
+    }
     hwUnlock();
     return token;
 }
@@ -1359,11 +1431,13 @@ static uint32_t dpu9FrameCounter(void *ctx) {
 static void dpu9ReserveScanout(void *ctx, const native_dpu::SurfaceKey *keys, uint32_t count) {
     auto *st = static_cast<Dpu9State *>(ctx);
     if (!st) return;
+    hwLock();
     // The normal present already moved preparing pages into armed. Only an
     // abandoned reservation needs a separate wake, after the release stores.
     const bool cancel = (!keys || !count) &&
         __atomic_load_n(&st->busy.prepCount, __ATOMIC_ACQUIRE) != 0u;
-    st->busy.setPreparing(keys, count);
+    if (cancel || (keys && count)) st->busy.setPreparing(keys, count);
+    hwUnlock();
     if (cancel) notifyGpuScanoutReleased();
 }
 
@@ -1564,24 +1638,7 @@ void syncUbwcDiag(void) {
     native_dpu9_ubwc_diag[9] = gDpu9.ubwc.highestBankBit;
 }
 
-// Called by ShengDp.cpp before external DP takes over DMA4/DMA5 on CTL_1.
-// Synchronously detaches DMA4/DMA5 from CTL_0 (LM0/LM1) and waits for CTL_FLUSH clear.
-void sheng_dpu9_release_dma45(void) {
-    hwLock();
-    if (!gDpu9.started) { hwUnlock(); return; }
-    constexpr uint32_t kDma45PipeMask = (1u << 8) | (1u << 9);
-    const bool hadDma45 = (gDpu9.usedPipeMask & kDma45PipeMask) != 0u;
-    gDpu9.hasLayout = false;
-    gDpu9.initedPipeMask &= ~kDma45PipeMask;
-    if (!hadDma45) {
-        gDpu9.usedMrMask &= ~kDma45PipeMask;
-        gDpu9.ubwcPipeMask &= ~kDma45PipeMask;
-        gDpu9.cpPipeMask &= ~kDma45PipeMask;
-        hwUnlock();
-        return;
-    }
-
-    const uint32_t ctl = sm8550_dpu9::ctlBase(0u);
+static void detachDma45Locked(uint32_t ctl, uint32_t mask) {
     for (unsigned s = 0; s < gDpu9.topo.mixers && s < 2u; ++s) {
         gDpu9.io.wrMdp(gDpu9.io.cookie, ctl + sm8550_dpu9::kCtlLayerExt4 + s * 4u, 0u);
     }
@@ -1605,23 +1662,53 @@ void sheng_dpu9_release_dma45(void) {
         }
     }
 
-    const uint32_t dma45Flush = sm8550_dpu9::rm::ctlFlushBit(8u) | sm8550_dpu9::rm::ctlFlushBit(9u);
-    const uint32_t mask = dma45Flush | kCtlFlushCtl | allLmFlushMask(gDpu9);
     gDpu9.io.barrier(gDpu9.io.cookie);
     gDpu9.io.wrMdp(gDpu9.io.cookie, ctl + sm8550_dpu9::kCtlFlush, mask);
     gDpu9.io.barrier(gDpu9.io.cookie);
+    gDpu9.pendingFlushMask |= mask;
+}
 
+// A blank or smaller layout can have dropped both DMA pipes in software
+// while CTL_0 is still fetching. Wait for the removal and its mixer routing
+// before CTL_1 may program either pipe, even on a retry after timeout.
+bool sheng_dpu9_try_release_dma45(void) {
+    hwLock();
+    if (!gDpu9.started) { hwUnlock(); return true; }
+    constexpr uint32_t kDma45PipeMask = (1u << 8) | (1u << 9);
+    const uint32_t ctl = sm8550_dpu9::ctlBase(0u);
+    const uint32_t dma45Flush = sm8550_dpu9::rm::ctlFlushBit(8u) | sm8550_dpu9::rm::ctlFlushBit(9u);
+    const uint32_t mask = dma45Flush | kCtlFlushCtl | allLmFlushMask(gDpu9);
+    gDpu9.hasLayout = false;
+    gDpu9.initedPipeMask &= ~kDma45PipeMask;
+    if (gDpu9.usedPipeMask & kDma45PipeMask) {
+        detachDma45Locked(ctl, mask);
+        gDpu9.usedPipeMask &= ~kDma45PipeMask;
+    }
+    gDpu9.usedMrMask &= ~kDma45PipeMask;
+    gDpu9.ubwcPipeMask &= ~kDma45PipeMask;
+    gDpu9.cpPipeMask &= ~kDma45PipeMask;
+    if (!(gDpu9.pendingFlushMask & dma45Flush)) {
+        hwUnlock();
+        return true;
+    }
     for (unsigned t = 0; t < 35u; ++t) {
-        if ((gDpu9.io.rdMdp(gDpu9.io.cookie, ctl + sm8550_dpu9::kCtlFlush) & dma45Flush) == 0u) break;
+        if (!(gDpu9.io.rdMdp(gDpu9.io.cookie, ctl + sm8550_dpu9::kCtlFlush) & mask)) {
+            gDpu9.pendingFlushMask &= ~dma45Flush;
+            ++gDpu9.dma45Releases;
+            hwUnlock();
+            return true;
+        }
 #ifndef SHENG_DPU9_HOST_TEST
         IOSleep(1);
 #endif
     }
-
-    gDpu9.usedPipeMask &= ~kDma45PipeMask;
-    gDpu9.pendingFlushMask &= ~dma45Flush;
-    ++gDpu9.dma45Releases;
     hwUnlock();
+    return false;
+}
+
+// Keep the original symbol for older board clients.
+void sheng_dpu9_release_dma45(void) {
+    (void)sheng_dpu9_try_release_dma45();
 }
 
 bool native_dpu_ubwc_ready(void) {
@@ -1821,6 +1908,10 @@ void sheng_dpu9_backend_probe(void) {
     if (scanout < 2u) return;
     if (!gUbwcLock) gUbwcLock = IOLockAlloc();
     if (!gDpu9HwLock) gDpu9HwLock = IOLockAlloc();
+    if (!gDpu9HwLock) {
+        native_dpu9_stats[0] = -3;
+        return;
+    }
     unsigned ubwcMode = 2u;
     PE_parse_boot_argn("dpu-ubwc", &ubwcMode, sizeof(ubwcMode));
     if (ubwcMode <= 2u) {

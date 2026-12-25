@@ -34,12 +34,14 @@ void sheng_ext_vblank_enable(bool on) __attribute__((weak_import));
 uint32_t sheng_ext_vblank_count(void) __attribute__((weak_import));
 uint32_t sheng_ext_underrun_count(void) __attribute__((weak_import));
 bool sheng_display_standby_wait_awake(void) __attribute__((weak_import));
+bool sheng_display_standby_dp_ready(void) __attribute__((weak_import));
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 void sheng_ext_display_stats(uint32_t out[12]) __attribute__((weak_import));
 #endif
 bool native_dpu_ubwc_ready(void) __attribute__((weak_import));
 uint32_t native_dpu_ubwc_hbb(void) __attribute__((weak_import));
 void sheng_dpu9_release_dma45(void) __attribute__((weak_import));
+bool sheng_dpu9_try_release_dma45(void) __attribute__((weak_import));
 void sheng_battery_pan_reenable(void) __attribute__((weak_import));
 }
 
@@ -97,7 +99,7 @@ struct ShengDpState {
     bool dpuActive;
     bool dpuDual;
     bool dpuUbwcActive;
-    volatile uint32_t dpuActiveFlag;
+    volatile uint32_t dpuActiveFlag; // 0 idle, 1 running, 2 reserving DMA4/5
     volatile uint32_t dpActiveFlag;
     bool systemSleeping;
     bool wakePending;
@@ -1135,6 +1137,26 @@ bool dpDpuStartLocked(ShengDpState *st, const ShengDpTiming &mode, uint32_t iova
     const bool cut = st->dpuActive || st->dpuRestarting;
     if (st->dpuActive) dpDpuStopLocked(st);
 
+    // Reserve the pipes before touching the link. Internal planning must
+    // exclude them, but frame/flush readers still see a stopped CTL_1.
+    __atomic_store_n(&st->dpuActiveFlag, 2u, __ATOMIC_RELEASE);
+    // Reserve first so a later standby pass cannot gate the shared clocks.
+    // If a pass already committed to gating, do not even read CTL_0.
+    if (&sheng_display_standby_dp_ready && !sheng_display_standby_dp_ready()) {
+        __atomic_store_n(&st->dpuActiveFlag, 0u, __ATOMIC_RELEASE);
+        return false;
+    }
+    if (&sheng_dpu9_try_release_dma45) {
+        if (!sheng_dpu9_try_release_dma45()) {
+            __atomic_store_n(&st->dpuActiveFlag, 0u, __ATOMIC_RELEASE);
+            return false;
+        }
+    } else if (&sheng_dpu9_release_dma45) {
+        // The legacy void hook cannot confirm a handoff on timeout.
+        __atomic_store_n(&st->dpuActiveFlag, 0u, __ATOMIC_RELEASE);
+        return false;
+    }
+
     // Pause active DP stream cleanly before reprogramming PIXEL0_RCG / MSA / TU.
     const uintptr_t lnk = st->dpMmio.va + SHENG_DP_LINK_OFF;
     if (st->linkClkOn) {
@@ -1157,16 +1179,16 @@ bool dpDpuStartLocked(ShengDpState *st, const ShengDpTiming &mode, uint32_t iova
         const bool rev = st->snap.reverse != 0u;
         if (!dpTrainAt(st, rate, lanes, rev)) {
             if (rate != prevRate) (void)dpTrainAt(st, prevRate, lanes, rev);
+            __atomic_store_n(&st->dpuActiveFlag, 0u, __ATOMIC_RELEASE);
             return false;
         }
     }
 
     // Program PIXEL0_RCG + MSA + TU + P0 (TPG off; defer SEND_VIDEO until INTF_0 starts streaming).
-    if (!dpProgramStream(st, mode, false, false) || !st->pixelClkOn) return false;
-
-    // Mark external DP DPU active and release DMA4/DMA5 from internal CTL_0 before programming CTL_1.
-    __atomic_store_n(&st->dpuActiveFlag, 1u, __ATOMIC_RELEASE);
-    if (&sheng_dpu9_release_dma45) sheng_dpu9_release_dma45();
+    if (!dpProgramStream(st, mode, false, false) || !st->pixelClkOn) {
+        __atomic_store_n(&st->dpuActiveFlag, 0u, __ATOMIC_RELEASE);
+        return false;
+    }
 
     const uintptr_t m = st->mdss.va;
     const bool dual = plan.dual_lm != 0u;
@@ -2084,13 +2106,13 @@ void sheng_dp_dpu_stop(void) {
 
 uint32_t sheng_dp_dpu_frame_count(void) {
     ShengDpState *st = __atomic_load_n(&gDp, __ATOMIC_ACQUIRE);
-    if (!st || !__atomic_load_n(&st->dpuActiveFlag, __ATOMIC_ACQUIRE) || !st->mdss.va) return 0u;
+    if (!st || __atomic_load_n(&st->dpuActiveFlag, __ATOMIC_ACQUIRE) != 1u || !st->mdss.va) return 0u;
     return rd32(st->mdss.va, SHENG_DPU_INTF0 + 0x0acu);
 }
 
 bool sheng_dp_dpu_flush_pending(void) {
     ShengDpState *st = __atomic_load_n(&gDp, __ATOMIC_ACQUIRE);
-    if (!st || !__atomic_load_n(&st->dpuActiveFlag, __ATOMIC_ACQUIRE) || !st->mdss.va) return false;
+    if (!st || __atomic_load_n(&st->dpuActiveFlag, __ATOMIC_ACQUIRE) != 1u || !st->mdss.va) return false;
     return (rd32(st->mdss.va, SHENG_DPU_CTL1 + 0x018u) & (SHENG_DPU_FLUSH_DMA4 | SHENG_DPU_FLUSH_DMA5)) != 0u;
 }
 

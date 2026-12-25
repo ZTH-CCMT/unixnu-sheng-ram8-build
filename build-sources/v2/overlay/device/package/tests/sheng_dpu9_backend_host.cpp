@@ -7,6 +7,8 @@
 #endif
 static unsigned gReleaseEvents;
 #define SHENG_DPU9_HOST_NOTIFY() (++gReleaseEvents)
+static void (*gMidScan)();
+#define SHENG_DPU9_HOST_SCAN(i) do { if ((i) == 1u && gMidScan) { auto fn = gMidScan; gMidScan = nullptr; fn(); } } while (0)
 #include "../ShengDpu9Backend.cpp"
 
 static bool gHostDpActive = false;
@@ -25,11 +27,19 @@ struct MockRegs {
     uint64_t ticks = 1000u;
     uint32_t hbb = 15u;
     uint32_t barriers = 0u;
+    unsigned flushReads = 0u, clearAfter = 0u;
 };
 
 uint32_t mRdMdss(void *c, uint32_t o) { auto *m = static_cast<MockRegs *>(c); return m->mdss[o]; }
 void     mWrMdss(void *c, uint32_t o, uint32_t v) { static_cast<MockRegs *>(c)->mdss[o] = v; }
-uint32_t mRdMdp(void *c, uint32_t o) { auto *m = static_cast<MockRegs *>(c); return m->mdp[o]; }
+uint32_t mRdMdp(void *c, uint32_t o) {
+    auto *m = static_cast<MockRegs *>(c);
+    if (o == 0x15018u) {
+        ++m->flushReads;
+        if (m->clearAfter && !--m->clearAfter) m->mdp[o] = 0u;
+    }
+    return m->mdp[o];
+}
 void     mWrMdp(void *c, uint32_t o, uint32_t v) { static_cast<MockRegs *>(c)->mdp[o] = v; }
 uint32_t mRdDsi(void *c, unsigned i, uint32_t o) { return static_cast<MockRegs *>(c)->dsi[i][o]; }
 void     mWrDsi(void *c, unsigned i, uint32_t o, uint32_t v) { static_cast<MockRegs *>(c)->dsi[i][o] = v; }
@@ -287,6 +297,7 @@ int main() {
         // External DP claims DMA4/5 -> sheng_dpu9_release_dma45 detaches from CTL_0 cleanly.
         gHostDpActive = true;
         mock.mdp[ctl0 + sm8550_dpu9::kCtlFlush] = 0u;
+        mock.clearAfter = 2u;
         sheng_dpu9_release_dma45();
         assert(mock.mdp[ctl0 + sm8550_dpu9::kCtlLayerExt4] == 0u);
         assert(mock.mdp[ctl0 + sm8550_dpu9::kCtlLayerExt4 + 4u] == 0u);
@@ -398,9 +409,10 @@ int main() {
     // the zero-layer commit reaches the panel. Check both entry points.
     for (bool standalone : {true, false}) {
         const uint32_t reg = ctl0 + sm8550_dpu9::kCtlFlush;
-        mock.mdp[0x350ac] = standalone ? 42u : UINT32_MAX;
+        mock.mdp[0x350ac] = standalone ? 41u : UINT32_MAX - 1u;
         assert(ops->present(ops->context, layers, 2u, false, nullptr));
         mock.mdp[reg] = 0u;
+        ++mock.mdp[0x350ac]; // prior unpolled test frames may still be scanning
         assert(ops->pollLatched(ops->context, nullptr));
         const auto old = layers[0].surface.first;
         const auto other = layers[1].surface.first;
@@ -434,8 +446,228 @@ int main() {
         assert(ops->blank(ops->context, false));
     }
     std::puts("PASS black frame handoff: shown + armed, FLUSH, frame advance, wake once, preserve prep");
+
+    const uint32_t flush = ctl0 + sm8550_dpu9::kCtlFlush;
+    const auto page = [&](unsigned index) {
+        auto layer = layers[0];
+        const uint64_t pa = 0xa00000000ull + index * 0x1000000ull;
+        layer.iova = 0x20000000u + index * 0x02000000u;
+        layer.surface = {pa, pa + 4096u, pa + 8192u, layer.iova, 6048u, index + 1u, pa + 12288u};
+        return layer;
+    };
+    const auto submit = [&](unsigned index) {
+        auto layer = page(index);
+        return ops->present(ops->context, &layer, 1u, true, nullptr);
+    };
+    const auto expectBusy = [&](unsigned index, bool expected) {
+        const auto k = page(index).surface;
+        for (uint64_t address : {k.first, k.middle, k.last, k.anchorPa}) {
+            assert(ops->scanoutBusy(ops->context, address) == expected);
+        }
+    };
+    // Black was confirmed, then two successive bright submissions were
+    // cancelled before poll. Neither page can be returned at the third submit.
+    const unsigned beforeRecovery = gReleaseEvents;
+    assert(submit(0));
+    expectBusy(0, true);
+    assert(!gDpu9.busy.hasRetained());
+    ++mock.mdp[0x350ac];
+    mock.mdp[flush] = 0u;
+    assert(submit(1));
+    expectBusy(0, true);
+    expectBusy(1, true);
+    assert(submit(2));
+    for (unsigned i = 0; i <= 2; ++i) expectBusy(i, true);
+    assert(!ops->pollLatched(ops->context, nullptr));
+    mock.mdp[flush] = 0u;
+    assert(!ops->pollLatched(ops->context, nullptr));
+    const auto prep = page(3).surface;
+    ops->reserveScanout(ops->context, &prep, 1u);
+    for (unsigned i = 0; i <= 3; ++i) expectBusy(i, true);
+    assert(gReleaseEvents == beforeRecovery);
+    ++mock.mdp[0x350ac];
+    assert(ops->pollLatched(ops->context, nullptr));
+    assert(ops->pollLatched(ops->context, nullptr));
+    assert(gReleaseEvents == beforeRecovery + 1 && !gDpu9.busy.hasRetained());
+    expectBusy(0, false);
+    expectBusy(1, false);
+    expectBusy(2, true);
+    expectBusy(3, true);
+    assert(ops->activeScanoutKeys(ops->context, live, 4u) == 1u && live[0].first == page(2).surface.first);
+    ops->reserveScanout(ops->context, nullptr, 0u);
+    expectBusy(3, false);
+
+    // Repeated unpolled updates of the same page have bounded space cost.
+    const unsigned beforeCursor = gReleaseEvents;
+    for (unsigned i = 0; i < 512; ++i) assert(submit(4));
+    assert(gDpu9.busy.retainedCount == 4u);
+    expectBusy(2, true);
+    expectBusy(4, true);
+    assert(ops->blank(ops->context, true));
+    // Cancel and resubmit black while the counter is unavailable. FLUSH
+    // alone must not retire the prior scanout or the superseded cursor.
+    mock.mdp[0x3526c] = 0u;
+    assert(ops->blank(ops->context, true));
+    mock.mdp[flush] = 0u;
+    assert(!ops->pollLatched(ops->context, nullptr));
+    ++mock.mdp[0x350ac];
+    mock.mdp[0x3526c] = 1u;
+    assert(!ops->pollLatched(ops->context, nullptr));
+    assert(gReleaseEvents == beforeCursor);
+    expectBusy(2, true);
+    expectBusy(4, true);
+    ++mock.mdp[0x350ac];
+    assert(ops->pollLatched(ops->context, nullptr));
+    assert(ops->pollLatched(ops->context, nullptr));
+    assert(gReleaseEvents == beforeCursor + 1u);
+    expectBusy(2, false);
+    expectBusy(4, false);
+
+    // The framebuffer samples 43 as its baseline and first calls poll at 44.
+    // The backend must not require an extra boundary at 45.
+    assert(submit(0));
+    mock.mdp[0x3526c] = 0u;
+    assert(ops->blank(ops->context, true));
+    mock.mdp[flush] = 0u;
+    assert(counter() == 0u);
+    mock.mdp[0x3526c] = 1u;
+    mock.mdp[0x350ac] = 43u;
+    assert(counter() == 43u);
+    expectBusy(0, true);
+    mock.mdp[0x350ac] = 44u;
+    assert(counter() == 44u && ops->pollLatched(ops->context, nullptr));
+    expectBusy(0, false);
+
+    const auto ack = [&] {
+        mock.mdp[flush] = 0u;
+        ++mock.mdp[0x350ac];
+        assert(ops->pollLatched(ops->context, nullptr));
+    };
+    // Two layers -> unconfirmed black -> bright / solid / black / fast flip.
+    // Isolate the dropped DMA0 bit even after the frame counter advances.
+    for (unsigned next = 0; next < 4; ++next) {
+        assert(ops->present(ops->context, layers, 2u, false, nullptr));
+        ack();
+        const unsigned before = gReleaseEvents;
+        assert(ops->blank(ops->context, true));
+        assert(mock.mdp[flush] & 0x800u);
+        if (next == 1 || next == 2) {
+            const uint32_t bg = next == 1 ? 0xff112233u : 0u;
+            assert(ops->presentWithBackground(ops->context, nullptr, 0u, bg, false, nullptr));
+        } else {
+            assert(submit(0));
+            if (next == 3) {
+                const auto fast = gDpu9.fastFlips;
+                assert(submit(1) && gDpu9.fastFlips == fast + 1);
+            }
+        }
+        assert(!(mock.mdp[flush] & 0x800u));
+        mock.mdp[flush] = 0x800u;
+        ++mock.mdp[0x350ac];
+        assert(!ops->pollLatched(ops->context, nullptr) && gReleaseEvents == before);
+        for (const auto &layer : layers) assert(ops->scanoutBusy(ops->context, layer.surface.first));
+        mock.mdp[flush] = 0u;
+        assert(ops->pollLatched(ops->context, nullptr));
+        assert(ops->pollLatched(ops->context, nullptr) && gReleaseEvents == before + 1u);
+        for (const auto &layer : layers) assert(!ops->scanoutBusy(ops->context, layer.surface.first));
+    }
+
+    // Switch A B C -> B C exactly between a reader checking shown[0]
+    // and shown[1]. B stays live, although the original pass misses it.
+    static native_dpu::LayerDesc abc[] = {page(0), page(1), page(2)};
+    for (auto &l : abc) l.surface.anchorPa = l.surface.middle = l.surface.last = 0;
+    assert(ops->present(ops->context, abc, 3u, false, nullptr));
+    ack();
+    gMidScan = [] {
+        const auto *api = sheng_dpu9_backend_ops();
+        auto &regs = *static_cast<MockRegs *>(gDpu9.io.cookie);
+        assert(api->present(api->context, abc + 1, 2u, false, nullptr));
+        regs.mdp[0x15018u] = 0u;
+        ++regs.mdp[0x350ac];
+        assert(api->pollLatched(api->context, nullptr));
+    };
+    assert(ops->scanoutBusy(ops->context, abc[1].surface.first) && !gMidScan);
+    assert(!ops->scanoutBusy(ops->context, abc[0].surface.first));
+    assert(ops->scanoutBusy(ops->context, abc[1].surface.first));
+    {
+        ScanoutBusyTracker::Update interrupted(gDpu9.busy.generation);
+        assert(ops->scanoutBusy(ops->context, abc[0].surface.first));
+        assert(!ops->scanoutBusy(ops->context, 0u));
+    }
+    assert(!ops->scanoutBusy(ops->context, abc[0].surface.first));
+
+    // A claimed pipe may still be active, pending removal after black,
+    // or racing with internal cleanup between the claim and hwLock().
+    const native_dpu::LayerDesc dpLayers[] = {page(0), page(1), page(2), page(3)};
+    for (unsigned when = 0; when < 3; ++when) {
+        assert(ops->present(ops->context, dpLayers, 4u, false, nullptr));
+        ack();
+        assert((gDpu9.usedPipeMask & 0x300u) == 0x300u);
+        const unsigned before = gReleaseEvents;
+        const auto released = gDpu9.dma45Releases;
+        if (when == 2) gHostDpActive = true;
+        if (when != 0) assert(ops->blank(ops->context, true));
+        gHostDpActive = true;
+        const auto reads = mock.flushReads;
+        assert(!sheng_dpu9_try_release_dma45());
+        assert(mock.flushReads == reads + 35u && gDpu9.dma45Releases == released);
+        assert((gDpu9.pendingFlushMask & 0x6000u) == 0x6000u);
+        ++mock.mdp[0x350ac];
+        for (uint32_t pending : {0x2000u, 0x4000u, 0x20000u, 0x40u}) {
+            mock.mdp[flush] = pending;
+            assert(!sheng_dpu9_try_release_dma45());
+            assert(!ops->pollLatched(ops->context, nullptr));
+            assert(gDpu9.dma45Releases == released && gReleaseEvents == before);
+            for (unsigned i = 0; i < 4u; ++i) expectBusy(i, true);
+        }
+        mock.mdp[flush] = when ? 0x800u : 0u;
+        assert(sheng_dpu9_try_release_dma45());
+        assert(!(gDpu9.pendingFlushMask & 0x6000u));
+        assert(sheng_dpu9_try_release_dma45() && gDpu9.dma45Releases == released + 1u);
+        if (when) assert(!ops->pollLatched(ops->context, nullptr));
+        else assert(ops->blank(ops->context, true));
+        assert(gReleaseEvents == before);
+        ack();
+        assert(gReleaseEvents == before + 1u);
+        gHostDpActive = false;
+    }
+    std::puts("PASS outstanding FLUSH union, interrupted busy reader and DMA4/5 handoff");
+
+    // Exhaust the retained array with synthetic, disjoint slot signatures.
+    // The next present must not touch CTL, invalidate armed, or consume prep.
+    constexpr unsigned slots = native_dpu::kMaxDirectSlots;
+    const auto overflowPrep = page(slots + 2u).surface;
+    const unsigned beforeOverflow = gReleaseEvents;
+    for (unsigned i = 0; i <= slots; ++i) assert(submit(i));
+    assert(gDpu9.busy.retainedCount == ScanoutBusyTracker::kRetainedCap);
+    ops->reserveScanout(ops->context, &overflowPrep, 1u);
+    const auto barriers = mock.barriers;
+    const auto registers = mock.mdp;
+    const auto commits = gDpu9.presents;
+    assert(!submit(slots + 1u));
+    assert(mock.mdp == registers && mock.barriers == barriers && gDpu9.presents == commits);
+    for (unsigned i = 0; i <= slots; ++i) expectBusy(i, true);
+    expectBusy(slots + 1u, false);
+    expectBusy(slots + 2u, true);
+    assert(gReleaseEvents == beforeOverflow);
+    mock.mdp[flush] = 0u;
+    ++mock.mdp[0x350ac];
+    assert(ops->pollLatched(ops->context, nullptr));
+    assert(gReleaseEvents == beforeOverflow + 1u && !gDpu9.busy.hasRetained());
+    for (unsigned i = 0; i < slots; ++i) expectBusy(i, false);
+    expectBusy(slots, true);
+    expectBusy(slots + 2u, true);
+    ops->reserveScanout(ops->context, nullptr, 0u);
+    assert(submit(0) && submit(1));
+    const unsigned beforeStop = gReleaseEvents;
     ops->stop(ops->context);
+    ops->stop(ops->context);
+    expectBusy(0, false);
+    expectBusy(1, false);
+    expectBusy(slots, false);
+    assert(gReleaseEvents == beforeStop + 1u && !gDpu9.busy.hasRetained());
     assert(!gDpu9.started && !native_dpu_ubwc_ready());
+    std::puts("PASS cancelled scanout retention, repeated updates, counted blank, capacity guard and stop");
 
     // 9. Verify UBWC 4.0 (0x40000000) maps ctrl2=2 (not 3).
     mock.mdss[kMdssUbwcDecHwVer] = 0x40000000u;
@@ -446,6 +678,13 @@ int main() {
     assert(mock.mdss[kMdssUbwcStaticReg] == 0x103eu);
     assert(mock.mdss[kMdssUbwcCtrl2Reg] == 2u);
     assert(mock.mdss[kMdssUbwcPredModeReg] == 1u);
+    // New backend lifetime without a usable counter still supports FLUSH-only.
+    mock.mdp[0x3526c] = 0u;
+    assert(submit(1) && ops->blank(ops->context, true));
+    assert(!ops->pollLatched(ops->context, nullptr));
+    mock.mdp[flush] = 0u;
+    assert(ops->pollLatched(ops->context, nullptr));
+    expectBusy(1, false);
     ops->stop(ops->context);
     check(counter() == 0u, "stopped panel");
     if (errors) return 1;

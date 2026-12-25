@@ -70,15 +70,19 @@ struct StandbyState {
     bool wantOff;
     bool inSystemSleep;
     bool clocksGated;
+    bool wakeFailed; // Failed exit still requires hardware recovery, even in FAULTED.
     uint64_t offRequestedAt;
     uint32_t workEvent;
     uint32_t awakeEvent;
     bool active;
     bool workerStarted;
+    uint32_t scanoutUsers; // Protected by lock. Never held across frame waits.
+    bool drainingScanout;
 
     // Hardware DPU VBlank IRQ (GIC_SPI 83 -> MDSS -> MDP INTF_1 VSYNC bit 27)
     bool vblankEnabled;
     bool extIrqReady;
+    uint32_t irqMmio; // High bit closes admission, low bits count in-flight IRQ register access.
     volatile uint32_t vblankWanted;
     volatile uint32_t vblankSuspended;
     volatile uint32_t vblankFaulted;
@@ -375,7 +379,26 @@ void dsiSwReset(StandbyState *st, unsigned i) {
     wr32(va, sheng_dsi_reg_off(SHENG_DSI_XML_RESET), 0u);
 }
 
+// IRQ and vblank control cannot block on the worker lock. Close admission
+// only if idle. A concurrent reader defers gating to the next standby pass.
+constexpr uint32_t kIrqMmioClosed = 1u << 31;
+struct IrqMmio {
+    StandbyState *st;
+    bool allowed;
+    explicit IrqMmio(StandbyState *s) : st(s),
+        allowed((__atomic_fetch_add(&s->irqMmio, 1u, __ATOMIC_SEQ_CST) & kIrqMmioClosed) == 0u) {}
+    ~IrqMmio() { __atomic_fetch_sub(&st->irqMmio, 1u, __ATOMIC_RELEASE); }
+    IrqMmio(const IrqMmio &) = delete;
+    IrqMmio &operator=(const IrqMmio &) = delete;
+};
+
 bool gateDispCcClocks(StandbyState *st) {
+    uint32_t idle = 0;
+    if (!__atomic_compare_exchange_n(&st->irqMmio, &idle, kIrqMmioClosed, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        st->audit.last_err = -0x3ff; // Busy. Keep soft standby without touching DISP_CC.
+        return false;
+    }
     const uintptr_t cc = st->dispCc.va;
     unsigned gatedCount = 0;
     for (unsigned idx = 0; idx < SHENG_DISP_CC_GATE_COUNT; ++idx) {
@@ -396,7 +419,9 @@ bool gateDispCcClocks(StandbyState *st) {
                 const uint32_t rreg = sheng_disp_cc_gate_reg((unsigned)r);
                 wr32(cc, rreg, rd32(cc, rreg) | SHENG_DISP_CC_CBCR_ENABLE);
                 for (unsigned p = 0; p < 500 && (rd32(cc, rreg) & SHENG_DISP_CC_CBCR_CLK_OFF); ++p) IODelay(20);
+                if (rd32(cc, rreg) & SHENG_DISP_CC_CBCR_CLK_OFF) st->clocksGated = true;
             }
+            if (!st->clocksGated) __atomic_fetch_and(&st->irqMmio, ~kIrqMmioClosed, __ATOMIC_RELEASE);
             return false;
         }
         ++gatedCount;
@@ -429,14 +454,19 @@ bool ungateDispCcClocks(StandbyState *st) {
             ++ungatedCount;
         }
     }
-    st->clocksGated = false;
+    // A partial ungate still forbids MDP/DSI access. Keep the saved mask
+    // intact so that the next bounded recovery attempt rechecks every branch.
+    st->clocksGated = !allOk;
+    if (allOk) __atomic_fetch_and(&st->irqMmio, ~kIrqMmioClosed, __ATOMIC_RELEASE);
     st->audit.clk_ungates += ungatedCount;
     return allOk;
 }
 
 void mdssVblankIrq(void *ctx) {
     StandbyState *st = static_cast<StandbyState *>(ctx);
-    if (!st || !st->mdss.va || !st->mdp.va || st->clocksGated ||
+    if (!st || !st->mdss.va || !st->mdp.va) return;
+    IrqMmio access(st);
+    if (!access.allowed || st->clocksGated ||
         __atomic_load_n(&st->vblankFaulted, __ATOMIC_ACQUIRE) != 0u) {
         return;
     }
@@ -460,7 +490,7 @@ void mdssVblankIrq(void *ctx) {
         wr32(st->mdp.va, SHENG_DISP_MDP_INTR_CLEAR, SHENG_DISP_MDP_IRQ_INTF1_VSYNC);
         __atomic_store_n(&st->lastVblankAbs, mach_absolute_time(), __ATOMIC_RELEASE);
         __atomic_fetch_add(&st->vblankIrqs, 1ull, __ATOMIC_RELAXED);
-        void (*cb)(void *) = __atomic_load_n(&st->vblankCb, __ATOMIC_ACQUIRE);
+        void (*cb)(void *) = __atomic_load_n(&st->vblankCb, __ATOMIC_SEQ_CST);
         void *cbCtx = __atomic_load_n(&st->vblankCtx, __ATOMIC_ACQUIRE);
         if (cb) cb(cbCtx);
         handled = true;
@@ -505,9 +535,22 @@ void vblankApplyHw(StandbyState *st, bool enable) {
     }
 }
 
+// A caller can be preempted in the register write while suspend or
+// another arm changes the request. Reconcile that write before unpinning.
+// Never called by the ISR.
+void vblankApplyWanted(StandbyState *st) {
+    bool want;
+    do {
+        want = !__atomic_load_n(&st->vblankSuspended, __ATOMIC_SEQ_CST) &&
+            __atomic_load_n(&st->vblankWanted, __ATOMIC_SEQ_CST);
+        vblankApplyHw(st, want);
+    } while (want != (!__atomic_load_n(&st->vblankSuspended, __ATOMIC_SEQ_CST) &&
+                      __atomic_load_n(&st->vblankWanted, __ATOMIC_SEQ_CST)));
+}
+
 void vblankSuspend(StandbyState *st) {
     if (!st || !st->vblankEnabled) return;
-    __atomic_store_n(&st->vblankSuspended, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->vblankSuspended, 1u, __ATOMIC_SEQ_CST);
     if (!st->clocksGated && st->mdp.va) {
         vblankApplyHw(st, false);
     }
@@ -515,9 +558,9 @@ void vblankSuspend(StandbyState *st) {
 
 void vblankResume(StandbyState *st) {
     if (!st || !st->vblankEnabled) return;
-    __atomic_store_n(&st->vblankSuspended, 0u, __ATOMIC_RELEASE);
-    if (!st->clocksGated && st->mdp.va && __atomic_load_n(&st->vblankWanted, __ATOMIC_ACQUIRE) != 0u) {
-        vblankApplyHw(st, true);
+    __atomic_store_n(&st->vblankSuspended, 0u, __ATOMIC_SEQ_CST);
+    if (!st->clocksGated && st->mdp.va && __atomic_load_n(&st->vblankWanted, __ATOMIC_SEQ_CST) != 0u) {
+        vblankApplyWanted(st);
     }
 }
 
@@ -626,15 +669,13 @@ bool executeEnterStandby(StandbyState *st, bool gateClocks, bool forSystemSleep)
 
 // Restores clocks, panel cold init (if rails were cut or previous init failed), SLEEP_OUT/DISPLAY_ON, and video timing.
 // If panel cold init fails even after one in-place DSI reset retry, skips SLEEP_OUT/DISPLAY_ON so an uninitialized DSC
-// panel is never driven with garbled pixels; unless finalRestore is set, leaves DSI paused for bounded worker retry.
+// panel is never driven with garbled pixels. Even the last attempt must leave failed hardware paused.
 bool executeExitStandby(StandbyState *st, bool finalRestore) {
     const uint64_t t0 = mach_absolute_time();
     bool ok = true;
 
     // 1. Stage 1D wake: ungate DISP_CC branch clocks in reverse order if gated.
-    if (!ungateDispCcClocks(st)) {
-        ok = false;
-    }
+    if (!ungateDispCcClocks(st)) return false;
 
     // 2. Restore DSI clock/DMA/lane config and enable LP command mode (VID_MODE_EN=0).
     setupDsiLpCmd(st);
@@ -665,12 +706,19 @@ bool executeExitStandby(StandbyState *st, bool finalRestore) {
             ok = false;
         }
         IOSleep(120);
-        if (!sendDualDsiDcsShort(st, SHENG_MIPI_DCS_SET_DISPLAY_ON, false)) {
+        if (ok && !sendDualDsiDcsShort(st, SHENG_MIPI_DCS_SET_DISPLAY_ON, false)) {
             ok = false;
         }
         IOSleep(20);
     } else if (!finalRestore) {
         // Leave DSI paused (with DISP_CC clocks ungated) while standbyWorkerThread performs bounded recovery retries.
+        dsiSwReset(st, 0u);
+        dsiSwReset(st, 1u);
+        return false;
+    }
+    if (!ok || sheng_panel_power_needs_init()) {
+        // Keep the failed link out of video mode. A later command must
+        // not consume a stale completion from the timed-out DMA.
         dsiSwReset(st, 0u);
         dsiSwReset(st, 1u);
         return false;
@@ -706,22 +754,22 @@ bool executeExitStandby(StandbyState *st, bool finalRestore) {
     if (!intfStarted) {
         ++st->audit.intf_start_fail;
         st->audit.last_err = -22;
-        ok = false;
         IOLog("sheng disp standby: INTF restart frame count stalled (fc=%u)\n", fcBefore);
+        wr32(st->mdp.va, SHENG_DISP_INTF1_OFF + SHENG_DISP_INTF_TIMING_EN, 0u);
+        wr32(st->mdp.va, SHENG_DISP_INTF2_OFF + SHENG_DISP_INTF_TIMING_EN, 0u);
+        return false;
     }
 
     vblankResume(st);
     // 6. Notify TouchProbe TDDI guard to confirm THP scanning is live.
-    if (!panelInitFailed && &sheng_touch_post_display_wake) {
+    if (&sheng_touch_post_display_wake) {
         sheng_touch_post_display_wake();
     }
 
     const uint64_t ms = elapsedUs(t0) / 1000ull;
     st->audit.last_wake_ms = ms > 0xffffffffu ? 0xffffffffu : static_cast<uint32_t>(ms);
-    if (!panelInitFailed) {
-        ++st->audit.wakes;
-    }
-    return ok;
+    ++st->audit.wakes;
+    return true;
 }
 
 void standbyWorkerThread(void *arg, wait_result_t) {
@@ -754,6 +802,17 @@ void standbyWorkerThread(void *arg, wait_result_t) {
                     IOLockUnlock(st->lock);
                     thread_block(THREAD_CONTINUE_NULL);
                     IOLockLock(st->lock);
+                    continue;
+                }
+                // Close admission and park under the same lock as begin/end.
+                // A wake during drain revokes the request. Re-plan before I/O.
+                if (st->scanoutUsers) {
+                    st->drainingScanout = true;
+                    assert_wait(reinterpret_cast<event_t>(&st->scanoutUsers), THREAD_UNINT);
+                    IOLockUnlock(st->lock);
+                    thread_block(THREAD_CONTINUE_NULL);
+                    IOLockLock(st->lock);
+                    st->drainingScanout = false;
                     continue;
                 }
                 st->state = d.next_state;
@@ -805,13 +864,16 @@ void standbyWorkerThread(void *arg, wait_result_t) {
                    action == SHENG_DISP_ACTION_ABORT_TO_AWAKE) {
             const bool ok = executeExitStandby(st, actionFinalRestore);
             IOLockLock(st->lock);
+            // Use the panel recovery path for the entire display link. A
+            // running panel alone does not prove that the DPU can scan out.
+            st->wakeFailed = !ok || sheng_panel_power_needs_init();
             const struct sheng_disp_exit_result er = sheng_disp_standby_after_exit(
-                action, ok ? 1 : 0, sheng_panel_power_needs_init(), st->audit.consec_timeouts);
+                action, ok ? 1 : 0, st->wakeFailed ? 1 : 0, st->audit.consec_timeouts);
             st->audit.consec_timeouts = er.next_consec_timeouts;
             st->state = er.next_state;
-            if (er.clear_wait_needed) {
-                __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
-            }
+            __atomic_store_n(&gStandbyWaitNeeded,
+                             (st->wakeFailed || !er.clear_wait_needed || st->inSystemSleep || st->wantOff) ? 1u : 0u,
+                             __ATOMIC_RELEASE);
             sampleAuditLocked(st);
             st->cachedRow = st->audit;
             if (!er.need_retry) {
@@ -837,7 +899,8 @@ bool standbyWaitAwakeSlow() {
 
     IOLockLock(st->lock);
     const uint32_t plan = sheng_disp_wait_awake_plan(st->mode, st->state, st->inSystemSleep ? 1 : 0);
-    if (plan == SHENG_DISP_WAIT_SKIP_FLIP) {
+    if (plan == SHENG_DISP_WAIT_SKIP_FLIP || st->inSystemSleep ||
+        (st->state == SHENG_DISP_STATE_FAULTED && st->wakeFailed)) {
         // Platform sleep holds the display down until explicit wake_async(); never cancel inSystemSleep
         // or wake the panel for a late lockscreen frame. Caller skips gated DPU MMIO and retires cleanly.
         IOLockUnlock(st->lock);
@@ -846,6 +909,13 @@ bool standbyWaitAwakeSlow() {
     st->wantOff = false;
     st->offRequestedAt = 0;
     if (plan == SHENG_DISP_WAIT_PROCEED) {
+        // A runtime downgrade may still be waiting on the worker to
+        // restore the display. Never shortcut a transition in progress.
+        if ((st->state != SHENG_DISP_STATE_AWAKE && st->state != SHENG_DISP_STATE_FAULTED) ||
+            st->wakeFailed || st->clocksGated) {
+            IOLockUnlock(st->lock);
+            return false;
+        }
         __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
         IOLockUnlock(st->lock);
         return true;
@@ -861,8 +931,8 @@ bool standbyWaitAwakeSlow() {
         thread_block(THREAD_CONTINUE_NULL);
         IOLockLock(st->lock);
     }
-    const bool canFlip = !st->inSystemSleep && !st->clocksGated &&
-        (st->state == SHENG_DISP_STATE_AWAKE || st->state == SHENG_DISP_STATE_FAULTED);
+    const bool canFlip = (st->state == SHENG_DISP_STATE_AWAKE || st->state == SHENG_DISP_STATE_FAULTED) &&
+        !st->inSystemSleep && !st->wakeFailed && !st->clocksGated;
     IOLockUnlock(st->lock);
     return canFlip;
 }
@@ -980,11 +1050,26 @@ extern "C" int sheng_display_standby_control(int set, int value) {
     } else if (st->state == SHENG_DISP_STATE_FAULTED) {
         // Explicit root sysctl write resets faulted state for a fresh test.
         st->audit.consec_timeouts = 0u;
-        st->state = SHENG_DISP_STATE_AWAKE;
+        st->state = st->wakeFailed ? SHENG_DISP_STATE_ASLEEP : SHENG_DISP_STATE_AWAKE;
     }
     thread_wakeup(reinterpret_cast<event_t>(&st->workEvent));
     IOLockUnlock(st->lock);
     return 0;
+}
+
+// Called after reserving the external pipes. The worker publishes SLEEPING
+// under this lock before sampling the reservation and gating the shared MDP.
+// The internal panel may stay asleep while the shared clocks are running.
+extern "C" bool sheng_display_standby_dp_ready(void) {
+    if (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) return false;
+    StandbyState *st = __atomic_load_n(&gState, __ATOMIC_ACQUIRE);
+    if (!st || !st->workerStarted) return true;
+    IOLockLock(st->lock);
+    const bool settled = st->state == SHENG_DISP_STATE_AWAKE || st->state == SHENG_DISP_STATE_ASLEEP;
+    const bool ready = settled && !st->inSystemSleep && !st->clocksGated && !st->wakeFailed &&
+        !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+    IOLockUnlock(st->lock);
+    return ready;
 }
 
 extern "C" void sheng_display_standby_notify(bool off) {
@@ -1001,6 +1086,12 @@ extern "C" void sheng_display_standby_notify(bool off) {
             thread_wakeup(reinterpret_cast<event_t>(&st->workEvent));
         }
     } else {
+        // A fresh off/on cycle can retry a failed wake. Ordinary visible
+        // frames must not restart an exhausted retry loop.
+        if (st->wantOff && st->wakeFailed && st->state == SHENG_DISP_STATE_FAULTED) {
+            st->audit.consec_timeouts = 0u;
+            st->state = SHENG_DISP_STATE_ASLEEP;
+        }
         st->wantOff = false;
         st->offRequestedAt = 0;
         if (st->state == SHENG_DISP_STATE_AWAKE && !st->inSystemSleep) {
@@ -1013,25 +1104,43 @@ extern "C" void sheng_display_standby_notify(bool off) {
 }
 
 extern "C" bool sheng_display_standby_wait_awake(void) {
+    if (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) return false;
     if (__builtin_expect(__atomic_load_n(&gStandbyWaitNeeded, __ATOMIC_ACQUIRE) == 0u, 1)) return true;
     return standbyWaitAwakeSlow();
 }
 
-// Work-loop snapshot for black frames and latch polls. A pending off request
-// leaves scanout live during debounce. Never cancel it or wake the panel here.
-extern "C" bool sheng_display_standby_can_scanout(void) {
+// Snapshot queries use a null ticket. The work loop instead pins the
+// powered interval under the worker lock, then releases the lock before MMIO.
+extern "C" bool sheng_display_standby_scanout_begin(void **ticket) {
+    if (ticket) *ticket = nullptr;
     if (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) return false;
     StandbyState *st = __atomic_load_n(&gState, __ATOMIC_ACQUIRE);
     if (!st || !st->workerStarted) return true;
-
-    // The worker sets SLEEPING/WAKING before dropping the lock for hardware
-    // changes. Inspect clocks only in a settled state, including fault recovery.
     IOLockLock(st->lock);
     const bool settled = st->state == SHENG_DISP_STATE_AWAKE ||
         (st->state == SHENG_DISP_STATE_FAULTED && !__atomic_load_n(&gStandbyWaitNeeded, __ATOMIC_ACQUIRE));
-    const bool ready = settled && !st->inSystemSleep && !st->clocksGated;
+    const bool ready = settled && !st->inSystemSleep && !st->wakeFailed && !st->clocksGated &&
+        !st->drainingScanout && !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+    if (ready && ticket) {
+        ++st->scanoutUsers;
+        *ticket = st;
+    }
     IOLockUnlock(st->lock);
-    return ready && !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
+    return ready;
+}
+
+extern "C" void sheng_display_standby_scanout_end(void *ticket) {
+    auto *st = static_cast<StandbyState *>(ticket);
+    if (!st) return;
+    IOLockLock(st->lock);
+    if (!--st->scanoutUsers && st->drainingScanout)
+        thread_wakeup(reinterpret_cast<event_t>(&st->scanoutUsers));
+    IOLockUnlock(st->lock);
+}
+
+extern "C" bool sheng_display_standby_can_scanout(void) {
+    return sheng_display_standby_scanout_begin(nullptr) &&
+        !__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
 }
 
 extern "C" void sheng_display_standby_sleep_quiesce(void) {
@@ -1085,20 +1194,34 @@ extern "C" void sheng_display_standby_wake_async(void) {
 extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) {
     StandbyState *st = __atomic_load_n(&gState, __ATOMIC_ACQUIRE);
     if (!st || !st->vblankEnabled) return -1;
-    __atomic_store_n(&st->vblankCtx, ctx, __ATOMIC_RELEASE);
-    __atomic_store_n(&st->vblankCb, cb, __ATOMIC_RELEASE);
+    if (!ctx) return -1;
+    if (!cb) {
+        // stop/free only. Hold no board lock. Once unpublished, only
+        // already-pinned IRQs can have fetched this owner's callback.
+        if (__atomic_load_n(&st->vblankCtx, __ATOMIC_ACQUIRE) != ctx) return -1;
+        __atomic_store_n(&st->vblankCb, nullptr, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&st->irqMmio, __ATOMIC_SEQ_CST) & ~kIrqMmioClosed) IOSleep(1);
+        sheng_dpu_vblank_arm(false);
+        __atomic_store_n(&st->vblankCtx, nullptr, __ATOMIC_RELEASE);
+        return 0;
+    }
+    void *empty = nullptr;
+    if (!__atomic_compare_exchange_n(&st->vblankCtx, &empty, ctx, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return -1;
+    __atomic_store_n(&st->vblankCb, cb, __ATOMIC_SEQ_CST);
     return 0;
 }
 
 extern "C" void sheng_dpu_vblank_arm(bool enable) {
     StandbyState *st = __atomic_load_n(&gState, __ATOMIC_ACQUIRE);
     if (!st || !st->vblankEnabled) return;
+    IrqMmio access(st);
+    if (enable && !__atomic_load_n(&st->vblankCb, __ATOMIC_SEQ_CST)) return;
     const uint32_t want = enable ? 1u : 0u;
-    const uint32_t prev = __atomic_exchange_n(&st->vblankWanted, want, __ATOMIC_ACQ_REL);
-    if (prev == want) return;
-    if (__atomic_load_n(&st->vblankSuspended, __ATOMIC_ACQUIRE) == 0u && !st->clocksGated) {
-        vblankApplyHw(st, enable);
-    }
+    const uint32_t prev = __atomic_exchange_n(&st->vblankWanted, want, __ATOMIC_SEQ_CST);
+    if (prev == want || (__atomic_load_n(&st->irqMmio, __ATOMIC_SEQ_CST) & kIrqMmioClosed)) return;
+    if (!__atomic_load_n(&st->vblankSuspended, __ATOMIC_SEQ_CST) && !st->clocksGated)
+        vblankApplyWanted(st);
 }
 
 extern "C" uint64_t sheng_dpu_vblank_last_abs(void) {
@@ -1118,6 +1241,8 @@ extern "C" void sheng_ext_vblank_enable(bool on) {
     if (!st || !st->extIrqReady || !st->mdp.va) return;
     const uint32_t bits = SHENG_DISP_MDP_IRQ_INTF0_VSYNC | SHENG_DISP_MDP_IRQ_INTF0_UNDERRUN;
     __atomic_store_n(&st->extVblankWanted, on ? 1u : 0u, __ATOMIC_RELEASE);
+    IrqMmio access(st);
+    if (!access.allowed) return;
     if (st->clocksGated || __atomic_load_n(&st->vblankFaulted, __ATOMIC_ACQUIRE) != 0u) return;
     const uint32_t cur = rd32(st->mdp.va, SHENG_DISP_MDP_INTR_EN);
     if (on) {
