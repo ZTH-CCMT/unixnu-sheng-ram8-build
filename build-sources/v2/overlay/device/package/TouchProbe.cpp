@@ -1149,8 +1149,11 @@ static void touchThread(void *, wait_result_t) {
                 native_touch_loop_step = 7;
                 native_touch_frames = native_touch_frames + 1;
                 if (__atomic_load_n(&native_touch_snapshot_request, __ATOMIC_ACQUIRE)) takeDiagSnapshot(*s->core, matrix, type, n);
-                if (n > 0 || gScriptedDown) touch_doze_contact(&doze, mach_absolute_time());
-                contacts.observe(*s->core, out, n, doze.last_contact, contactTimeout);
+                // A suppressed edge contact may be observed with no visible
+                // fingers. Age it on the scan clock without extending doze.
+                const uint64_t observedAt = mach_absolute_time();
+                if (n > 0 || gScriptedDown) touch_doze_contact(&doze, observedAt);
+                contacts.observe(*s->core, out, n, observedAt, contactTimeout);
                 if (n > 0 || (n == 0 && !gScriptedDown)) {
                     native_touch_contacts = static_cast<uint32_t>(n);
                     if (n > 0) {native_touch_last_x = out[0].x; native_touch_last_y = out[0].y;}

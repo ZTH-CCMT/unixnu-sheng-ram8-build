@@ -110,8 +110,57 @@ static void ordering() {
     for (int i=0; i<n; ++i) CHECK(same(kept[i], out[2*i+1]));
     CHECK(contacts.expire(core, 130, kept) == n-1 && contacts.deadline() == 160);
     for (int i=0; i<n-1; ++i) CHECK(same(kept[i], out[2*i+3]));
-    CHECK(contacts.expire(core, 160, kept) == 0 && !contacts.deadline());
     CHECK(core.slots[hidden.slot].active && core.slots[hidden.slot].edge_suppressed);
+    CHECK(contacts.expire(core, 160, kept) == 0 && !contacts.deadline());
+    CHECK(!core.slots[hidden.slot].active);
+}
+static void edge(int width, bool center) {
+    blank();
+    for (int j=-width/2; j<=width/2; ++j) matrix[30+j] = 11200 - 200*abs(j);
+    if (center) finger(23, 30);
+}
+static int grip(bool center) {
+    contacts.reset();
+    nvt_touch_reset(&core);
+    blank();
+    CHECK(nvt_touch_process(&core, matrix, 2, out, NVT_SLOTS) == -1);
+    edge(9, center);
+    CHECK(scan(200) == int(center) && scan(210) == int(center));
+    for (int k=0; k<NVT_SLOTS; ++k)
+        if (core.slots[k].active && core.slots[k].edge_suppressed) return k;
+    CHECK(false);
+    return -1;
+}
+static void hidden_expiry() {
+    // A wide grip, a silent bus, then a new narrow tap on the same edge.
+    int k = grip(false);
+    edge(3, false);
+    CHECK(scan(2000) == 1 && !core.slots[out[0].slot].edge_suppressed);
+    // Continuous real samples must keep a grip suppressed, even when narrow.
+    k = grip(false);
+    edge(3, false);
+    for (uint64_t now=290; now<=1010; now+=80) {
+        CHECK(scan(now) == 0 && contacts.deadline() == now+100);
+        CHECK(core.slots[k].active && core.slots[k].edge_suppressed);
+    }
+    CHECK(contacts.expire(core, 1110, kept) == -1 && !contacts.deadline());
+    CHECK(!core.slots[k].active);
+    // The hidden grip disappears while a visible finger keeps moving.
+    k = grip(true);
+    blank();
+    finger(23, 30);
+    CHECK(scan(290) == 1 && core.slots[k].missed == 1);
+    CHECK(contacts.deadline() == 310);
+    CHECK(contacts.expire(core, 310, kept) == -1); // no replay of the live finger
+    CHECK(!core.slots[k].active && core.slots[out[0].slot].active);
+    CHECK(contacts.deadline() == 390 && contacts.expire(core, 390, kept) == 0);
+    // Conversely the visible finger can expire before the hidden grip.
+    k = grip(true);
+    edge(9, false);
+    CHECK(scan(290) == 1);
+    CHECK(contacts.expire(core, 310, kept) == 0 && core.slots[k].active);
+    CHECK(contacts.deadline() == 390 && contacts.expire(core, 390, kept) == -1);
+    CHECK(!contacts.deadline() && !core.slots[k].active);
 }
 static void lifecycle() {
     begin();
@@ -134,8 +183,9 @@ int main() {
     sparse();
     fast_and_recovery();
     pair();
+    hidden_expiry();
     ordering();
     lifecycle();
-    puts("PASS per-finger expiry, 3-scan limit, recovery, staggered release, order, hidden slots and reset");
+    puts("PASS per-finger expiry, 3-scan limit, recovery, staggered release, order, hidden grip timeout and reset");
     return 0;
 }

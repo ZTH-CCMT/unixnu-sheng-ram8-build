@@ -159,7 +159,7 @@
     "device/package/TouchProbe.cpp": {
       "repository": "device",
       "path": "package/TouchProbe.cpp",
-      "sha256": "b2768891e777506c6647d08b79539e8a89b90845ed77c09f1bde7df29b55e538",
+      "sha256": "fefb9480979f1ae5c406d59c67458f8b9a0110934802ae0bbd9e719ede3484eb",
       "before_sha256": "79e6073d6461771b726a609dc0c3edcc761e0f03531f7fd1667734244b10abb1"
     },
     "device/package/TouchScanSync.h": {
@@ -177,7 +177,7 @@
     "device/package/TouchContactExpiry.h": {
       "repository": "device",
       "path": "package/TouchContactExpiry.h",
-      "sha256": "b5adbd96573c843d23ee8d04d1cf12c534ee54477b909919428737eca04a088e",
+      "sha256": "6fdc4fc74251b41a8eb0b8ae1184d8bc88d437e890166ed11a475f08e64faa27",
       "before_sha256": null
     }
   }
