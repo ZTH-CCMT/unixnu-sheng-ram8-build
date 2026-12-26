@@ -1733,23 +1733,24 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         const uint32_t maxPages=directPagesCap?directPagesCap:8192u;
         uint32_t covW=reqW,covH=reqH;
         if(!covW || !covH)getDisplayDimensions(&covW,&covH);
+        const auto canUseUbwc=[&] {
+            return !isVideo && backendActive && &native_dpu_ubwc_ready &&
+                   native_dpu_ubwc_ready() && &native_dpu_retain_ubwc_companion;
+        };
         int pick=-1;
         for(unsigned k=0;k<maxSlots;++k) {
             if(!(allowedMask & (1u<<k)))continue;
             if(pool[k].surface==surface && pool[k].memory==memory) {
-                bool stale=false;
-                if(isVideo) {
-                    stale=pool[k].ubwc.active;
-                } else {
-                    const auto &cached=pool[k];
-                    if(&native_dpu_ubwc_layout_matches) {
-                        stale=!native_dpu_ubwc_layout_matches(cached.anchorPhysical,cached.compMemory,&cached.ubwc);
-                    } else {
-                        // A descriptor-only backend cannot prove compressed offsets still match.
-                        stale=cached.ubwc.active || (&native_dpu_ubwc_companion_matches &&
-                              !native_dpu_ubwc_companion_matches(cached.anchorPhysical,cached.compMemory,false));
-                    }
-                    if(!stale && pool[k].ubwc.active && !validUbwcCoverage(pool[k].ubwc,covW,covH))stale=true;
+                const auto &cached=pool[k];
+                // Video also shares this cache. A previously linear anchor may
+                // have been registered as compressed since the last present.
+                bool stale=cached.ubwc.active ?
+                    (!&native_dpu_ubwc_layout_matches ||
+                     !native_dpu_ubwc_layout_matches(cached.anchorPhysical,cached.compMemory,&cached.ubwc)) :
+                    registeredUbwc(cached.anchorPhysical);
+                if(!stale && cached.ubwc.active) {
+                    if(!canUseUbwc())return -2;
+                    stale=!validUbwcCoverage(cached.ubwc,covW,covH);
                 }
                 if(!stale){pool[k].used=directClock;return int(k);}
                 // Matches caihong build_pad_display.py:267: mark stale slot LRU=0; if pinned, leave it live
@@ -1783,10 +1784,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         const addr64_t anchorPa=memory->getPhysicalSegment(0,&seg0Len,kIOMemoryMapperNone);
         IOMemoryDescriptor *compMem=nullptr;
         native_dpu::UbwcInfo ubwc={};
-        if(!isVideo && anchorPa && !(anchorPa&0xfff) && backendActive &&
-           &native_dpu_ubwc_ready && native_dpu_ubwc_ready() && &native_dpu_retain_ubwc_companion) {
+        if(anchorPa && !(anchorPa&0xfff)) {
             uint32_t uTotal=0,uOff=0,uPitch=0,uFlag=0;
-            if(native_dpu_retain_ubwc_companion(anchorPa,&compMem,&uTotal,&uOff,&uPitch,&uFlag)) {
+            if(canUseUbwc() && native_dpu_retain_ubwc_companion(anchorPa,&compMem,&uTotal,&uOff,&uPitch,&uFlag)) {
                 const native_dpu::UbwcInfo cand={true,uOff,uPitch,uFlag,uTotal};
                 IOMemoryDescriptor *checkMem=compMem?compMem:memory;
                 if(validUbwcCoverage(cand,covW,covH) && checkMem->getLength()>=uTotal && checkMem->getLength()<=uint64_t(maxPages)*4096ull) {
@@ -1797,9 +1797,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                     memory->complete();
                     return -2;
                 }
-            } else if(&native_dpu_query_ubwc_surface &&
-                      native_dpu_query_ubwc_surface(anchorPa,nullptr,nullptr,nullptr,nullptr)) {
-                // Registered as UBWC but companion retain/prepare failed: hard reject (-2).
+            } else if(registeredUbwc(anchorPa)) {
+                // The registration survives a decoder stop or restart. A
+                // missing decoder or failed retain never implies linear data.
                 memory->complete();
                 return -2;
             }
@@ -1833,6 +1833,27 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(unsigned(pick),anchorPa);
         native_legacy_direct[1]=native_legacy_direct[1]+1;
         return pick;
+    }
+    static bool registeredUbwc(uint64_t pa) {
+        if(&native_dpu_query_ubwc_surface)
+            return native_dpu_query_ubwc_surface(pa,nullptr,nullptr,nullptr,nullptr);
+        if(&native_dpu_ubwc_layout_matches) {
+            const native_dpu::UbwcInfo linear{};
+            return !native_dpu_ubwc_layout_matches(pa,nullptr,&linear);
+        }
+        return &native_dpu_ubwc_companion_matches && !native_dpu_ubwc_companion_matches(pa,nullptr,false);
+    }
+    // A full slot pool, a partial rectangle or a disabled direct path can
+    // bypass the normal anchor lookup. Neither copy engine decodes UBWC.
+    static bool linearCopyAllowed(IOMemoryDescriptor *memory) {
+        if(!&native_dpu_query_ubwc_surface && !&native_dpu_ubwc_layout_matches &&
+           !&native_dpu_ubwc_companion_matches)return true;
+        if(memory->prepare()!=kIOReturnSuccess)return false;
+        IOByteCount len=0;
+        const addr64_t pa=memory->getPhysicalSegment(0,&len,kIOMemoryMapperNone);
+        const bool linear=pa && len && !registeredUbwc(pa);
+        memory->complete();
+        return linear;
     }
     // Multi-layer GPU fence wait across all updated active layers (reserves scanout slots while pending).
     bool gpuWroteLayers(const OriginalLegacySwapRequest *request,const int *slots,unsigned count,E1Snapshot *outE1=nullptr) {
@@ -2996,11 +3017,11 @@ public:
             const IOInterruptState st=mlLock();
             if(ml && ml->retiring){mlUnlock(st);return status;}
             if(ml)ml->pmOff=(ordinal==0);
-            // PM-off can park the worker after a visible FLUSH, before
-            // latchTick confirms it. Resume polling with powered clocks,
-            // but keep input blocked until the visible latch is confirmed.
+            // A visible successor can revoke a pending black FLUSH while
+            // PM is off. Unpark the worker to drain that head as well.
+            // A final black intent alone must never wake the panel.
             const bool resumeLatch=ml && latchRequest && (ml->restoringScanout ||
-                ml->pendingActiveCount || (ml->nextBackground & 0x00ffffffu));
+                ml->pendingActiveCount || (ml->nextBackground & 0x00ffffffu) || !ml->wantedBlack);
             const bool updateGate=ordinal==0 || !gPanelBlanked;
             if(updateGate)__atomic_store_n(&native_legacy_panel_off,ordinal==0?1u:0u,__ATOMIC_RELEASE);
             mlUnlock(st);
@@ -3065,6 +3086,24 @@ public:
     }
     // Multi-layer direct scanout execution path. Returns true when handled (flipped, blanked, deferred on fence,
     // or retired); return false for a fenced linear layer eligible for a copy to the active boot buffer.
+    bool wakeReplacedLocked(const OriginalLegacySwapRequest *request) const {
+        // Check the immediate successor only on a failed attempt or a retry.
+        // A partial update may still depend on the failed frame's new pages.
+        const auto *next=queuedAfter(request);
+        if(!next)return false;
+        const ValidatedPlan *head=nullptr,*tail=nullptr;
+        for(const auto &p:ml->plans) {
+            if(!p.valid)continue;
+            if(p.request==request)head=&p;
+            if(p.request==next)tail=&p;
+            if(head && tail)break;
+        }
+        if(!head || !tail)return false;
+        for(unsigned l=0;l<native_dpu::kMaxLayers;++l) {
+            if(head->layers[l].updated && head->layers[l].active && !tail->layers[l].updated)return false;
+        }
+        return tail->activeMask || tail->backgroundUpdated;
+    }
     bool deferVisibleSwap(const OriginalLegacySwapRequest *request) {
         if(!latchTimer || latchRequest || !ml || !request)return false;
         const IOInterruptState st=mlLock();
@@ -3072,7 +3111,7 @@ public:
             ml->wakeRetryRequest=request;
             ml->wakeRetryCount=0u;
         }
-        const bool retry=!ml->pmOff && !ml->wantedBlack && ml->wakeRetryCount<3u;
+        const bool retry=!ml->pmOff && !ml->wantedBlack && ml->wakeRetryCount<3u && !wakeReplacedLocked(request);
         unsigned delay=0;
         if(retry) {
             delay=8000u<<(2u*ml->wakeRetryCount++);
@@ -3087,7 +3126,8 @@ public:
     void retryVisibleSwap() {
         const IOInterruptState st=mlLock();
         const OriginalLegacySwapRequest *request=ml->wakeRetryRequest;
-        const bool revoked=ml->pmOff || ml->wantedBlack;
+        const bool revoked=ml->pmOff || ml->wantedBlack ||
+            (request && pendingSwapRequest()==request && wakeReplacedLocked(request));
         ml->wakeRetryPending=false;
         mlUnlock(st);
         if(!request)return;
@@ -3148,6 +3188,9 @@ public:
         ValidatedPlan plan={};
         if(!mlCopyValidatedPlan(request,&plan)){removeValidated(request);return true;}
         mlResolvePlan(plan,ml->curLayerState,ml->curBackground);
+        // A prequeued wake suppresses panel-off, but the DPU may already be
+        // scanning black. Its sole visible successor needs the same retries.
+        const bool fromBlack=gPanelBlanked || ml->confirmedBlack;
         if(plan.blank) {
             // Black is a zero-layer hardware commit too. A store into the boot
             // framebuffer does not prove that the old scanout has stopped.
@@ -3161,7 +3204,7 @@ public:
                (!black && &sheng_display_standby_wait_awake && !sheng_display_standby_wait_awake()) ||
                !access.begin()) {
                 // No scan was taken: retain the previous page and its sequence.
-                if(!black && gPanelBlanked && deferVisibleSwap(request))return true;
+                if(!black && fromBlack && deferVisibleSwap(request))return true;
                 native_legacy_transfer_observed(kIOReturnNotReady,request,0);
                 transferred=true;finishTransfer(request,true,0);return true;
             }
@@ -3182,7 +3225,7 @@ public:
                 latchStart=mach_absolute_time();armLatchTimer(true);
                 return true;
             }
-            if(!black && gPanelBlanked && deferVisibleSwap(request))return true;
+            if(!black && fromBlack && deferVisibleSwap(request))return true;
             native_legacy_transfer_observed(kIOReturnNotReady,request,0);
             transferred=true;finishTransfer(request,true,0);
             return true;
@@ -3291,7 +3334,7 @@ public:
             if((&sheng_display_standby_wait_awake && !sheng_display_standby_wait_awake()) ||
                !access.begin()) {
                 mlReleaseReservations();
-                if(gPanelBlanked && deferVisibleSwap(request))return true;
+                if(fromBlack && deferVisibleSwap(request))return true;
                 native_legacy_transfer_observed(kIOReturnNotReady,request,0);
                 transferred=true;finishTransfer(request,true,0);return true;
             }
@@ -3339,7 +3382,7 @@ public:
         mlReleaseReservations();
         // A valid first visible frame may be the only wake request. A
         // transient route/present rejection has no armed page to poll.
-        if(ok && activeCount && gPanelBlanked && deferVisibleSwap(request))return true;
+        if(ok && activeCount && fromBlack && deferVisibleSwap(request))return true;
         // Only copy an identified linear surface after its producer fence,
         // and only while the boot framebuffer is already on screen. Never
         // replace an active multilayer scanout with an unconfirmed boot flip.
@@ -3352,7 +3395,7 @@ public:
         (void)gpuWroteLayers(request,nullptr,0u,&pendingE1);
         // This may be the only bright frame. Retry only a backend mapping
         // refusal with valid physical pages, never a malformed or UBWC buffer.
-        if(mapFailed && gPanelBlanked && deferVisibleSwap(request))return true;
+        if(mapFailed && fromBlack && deferVisibleSwap(request))return true;
         native_legacy_transfer_observed(hardUbwcReject?kIOReturnBadArgument:(ok?kIOReturnNotReady:kIOReturnNoMemory),request,0);
         transferred=true;
         finishTransfer(request,true,0);
@@ -3457,6 +3500,10 @@ public:
         }
         const bool nativeFull=native_legacy_is_full_rect(srcRect,width,height) &&
             native_legacy_is_full_rect(dstRect,width,height) && surfW>=width && surfH>=height;
+        const bool legacyDirect=!ml && nativeFull && directOn && !half && !gpuBypass && !latchRequest;
+        // A rejected copy must not join a global fence wait that cannot
+        // turn a registered compressed surface into a linear one.
+        if(!legacyDirect && !linearCopyAllowed(memory))return reject(kIOReturnBadArgument);
         // A full-size RGhA buffer also uses the copy path. Keep even the
         // diagnostic centre-pixel read behind the producer completion.
         // Direct BGRA and the multi-layer path use their own slot fences.
@@ -3494,8 +3541,9 @@ public:
         }
         // In multilayer mode a fallthrough authorizes only a bounded copy.
         // directSlot() would index ml->slots, never directSlots[] below.
-        if(!ml && nativeFull && directOn && !half && !gpuBypass && !latchRequest) {
+        if(legacyDirect) {
             const int slot=directSlot(surface,memory);
+            if(slot==-2 || (slot<0 && !linearCopyAllowed(memory)))return reject(kIOReturnBadArgument);
             if(!gpuWrote(request,slot>=0?&directSlots[slot]:nullptr,&pendingE1)) {transferred=true;return;}
             if(slot>=0) {
                 if(phase1) {
@@ -3744,6 +3792,24 @@ public:
         if(fenceTimer)fenceTimer->cancelTimeout();
         if(latchTimer)latchTimer->cancelTimeout();
         if(latchRequest && phase1){Phase1Write update;obsInc(4);}
+        // Validation can start a wake before a producer fence completes.
+        // Undo it only if the last confirmed black is still authoritative.
+        // An armed or previously cancelled page can still become visible.
+        bool cancelWake=false;
+        if(ml && !latchRequest && pendingSwapRequest()) {
+            const IOInterruptState st=mlLock();
+            if(ml->confirmedBlack && !ml->retiring && !ml->cancelledMask) {
+                for(const auto &p:ml->plans) {
+                    if(p.valid && (!p.blank || (p.background & 0x00ffffffu)) && mlIsQueuedSwap(p.request)) {
+                        cancelWake=true;
+                        gPanelBlanked=true;
+                        __atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);
+                        break;
+                    }
+                }
+            }
+            mlUnlock(st);
+        }
         latchRequest=nullptr;pendingSlot=-1;pendingE1={};
         vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
         clearStaged();
@@ -3755,6 +3821,10 @@ public:
         fenceFor=nullptr;fenceTarget=0;fenceTarget1=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;traceGpuComplete=false;
         hasBackendLayout=false;
         resetMultiLayerOnCancel();
+        if(cancelWake) {
+            native_legacy_panel_confirmed(false);
+            if(&sheng_display_standby_notify)sheng_display_standby_notify(true);
+        }
         for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}
         gpuRequest=nullptr;gpuRetired=false;transferred=false;pendingSwapTime=0;timedKickDeferred=false;
 #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS

@@ -51,7 +51,7 @@
     "device/board.toml": {
       "repository": "device",
       "path": "board.toml",
-      "sha256": "e143d8bba9567cf647510356e75367f9828143c3fc09ed9a65a172cb31770acb",
+      "sha256": "190b18007ea78026839ee4eb3f6b5264c7dc45501ad4c6178bb07af44b0428e9",
       "before_sha256": "64a76ec8329ddbe16e17f055e49a060a95559a4a9830fdd2ebddb31ff8be989e"
     },
     "device/drivers/ShengUfs/RootLayout.h": {
@@ -63,7 +63,7 @@
     "device/drivers/ShengHidInput/NativeHidInput.cpp": {
       "repository": "device/drivers/ShengHidInput",
       "path": "NativeHidInput.cpp",
-      "sha256": "772aac744b25fed21f8d9b8a039ada21344dd63cf77444c594c98ccb39783627",
+      "sha256": "6f14c5089c3d6b800057ddebf72b3a53f81c1423f1e34910397b069f537da9ec",
       "before_sha256": "aeb7577dacdc5a6de9ed06af3841ee052b707e2a4143de737d8fac1607fee345"
     },
     "device/drivers/ShengHidInput/test_touch_send.py": {
@@ -75,7 +75,7 @@
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
-      "sha256": "35aa19a5a5f1760df49b51f441429eb39ef374fd9c21fab9acda54bf8323eb8e",
+      "sha256": "62a86cf34179a63aa102fd5df4f4e57828c163aed9c113add2b49698935146d6",
       "before_sha256": "95e1773873604046f6bcc67a495f790e0ba4c74458f58d3918c73f71fce32fc3"
     },
     "device/drivers/ShengHidInput/test_touch_timer.py": {
@@ -201,7 +201,7 @@
     "device/drivers/QcomDwc3/QcomDwc3.cpp": {
       "repository": "device/drivers/QcomDwc3",
       "path": "QcomDwc3.cpp",
-      "sha256": "cc7343e28090b38f08b061c6b2629c58a48d4309e4788f044dddd77f45d44375",
+      "sha256": "0c5b76e56984c7e83bebe1b5ad8ae37a3b330336e911ba929afc831ad6db3cdb",
       "before_sha256": "90a4069ebc2390f89a0ec90d90e04e4a3c84ffb9eaa7906bf372028b07bdbd45"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoABI.h": {
@@ -215,6 +215,12 @@
       "path": "NativeAdrenoUserClient.cpp",
       "sha256": "f041ff6b04afff676d63350efac12635af4d753838712b713c2b733ae08ed52b",
       "before_sha256": "46a5aa0062701a3f21d9f31589d09c14ec3c50d80612e307e2a0bdadff3e9dd6"
+    },
+    "device/package/ButtonProbe.cpp": {
+      "repository": "device",
+      "path": "package/ButtonProbe.cpp",
+      "sha256": "a3c62a3be3d1875ab5145fd771d022db37b9b5364aaae33f5e461900b2c510d4",
+      "before_sha256": "a99c153b38a26432f90b0e8d944f13a308c74aab48a13a48b50fc90f71fc43b3"
     }
   }
 }

@@ -23,6 +23,63 @@ def section(text, begin, end):
 # Force canScanout/present and mapping failures in both the low slots and the
 # high slots in the DP-safe mask, with and without an existing direct page.
 SLOT_CASES = r"""
+    // Losing the decoder cannot change a registered anchor into a linear
+    // image. Reuse both a linear and a compressed slot across the change.
+    for(bool paired : {false,true}) for(unsigned cached : {0u,1u,2u}) {
+        gB={};
+        Display x{};
+        Display::MultiLayerState st{};
+        x.ml=&st; x.bootMapping=&bootMap; x.directBoot=true;
+        st.slotMask=1u; st.planLock=&lock; st.maxLayers=4;
+        for(unsigned j=0;j<4;++j) st.shownSlots[j]=st.pendingSlots[j]=st.stagedSlots[j]=-1;
+        IOMemoryDescriptor m(0x91000000ULL,512*1024),comp(0x92000000ULL,512*1024);
+        FakeSurface s(&m,256,256,1024,256*256*4,0x42475241U,0);
+        if(cached==1) assert(x.directSlot(&s,&m,256,256,true)==0);
+        gB.ubwcAnchor=m.basePa; gB.ubwcComp=paired?&comp:nullptr;
+        gB.ubwcTotal=512*1024; gB.ubwcOff=4096; gB.ubwcPitch=1024; gB.ubwcFlag=64;
+        if(cached==2) assert(x.directSlot(&s,&m,256,256)==0);
+        bool failed=true;
+        assert(x.directSlot(&s,&m,256,256,true,&failed)==-2 && !failed);
+        x.backendActive=false;
+        assert(x.directSlot(&s,&m,256,256)==-2);
+        x.backendActive=true;
+        gB.ubwcReady=false;
+        OSObject *ss[4]={&s};
+        uint32_t rects[4][4]={{0,0,256,256}};
+        auto req=makeMlReq(ss,rects,rects,0x8000000fu,0,0);
+        assert(x.validateSwapMultiLayer(&req));
+        assert(x.kickOnceMultiLayer(&req) && !x.latchRequest && !gB.presentCalls);
+        assert(!st.wakeRetryPending && !st.reservedSlotMask && !st.allocatingSlotMask);
+        assert(!x.transferred && x.finishCalls==1 && !x.validatedCount());
+        assert(m.prepared+comp.prepared==(cached==2?1:0));
+        gB.ubwcReady=true;
+        auto next=req;
+        assert(x.validateSwapMultiLayer(&next));
+        assert(x.kickOnceMultiLayer(&next) && x.latchRequest==&next && st.nextLayerState[0].ubwc.active);
+        assert(m.prepared==!paired && comp.prepared==paired);
+        gB.ubwcAnchor=0; gB.ubwcReady=false;
+        st.slotMask|=2u; // original compressed page is pending, not reusable
+        assert(x.directSlot(&s,&m,256,256,true)==1 && !st.slots[1].ubwc.active);
+    }
+    std::puts("PASS UBWC inactive decoder and video rejection, next-frame recovery and linear re-registration");
+    // With every legacy slot pinned the normal slot lookup is skipped.
+    // Copy eligibility must still follow registration, not decoder state.
+    for(bool compressed : {false,true}) {
+        gB={};
+        Display x{};
+        x.shownSlot=0; x.pendingSlot=1; x.stagedSlot=2;
+        IOMemoryDescriptor m(0x91000000ULL,512*1024);
+        FakeSurface s(&m,256,256,1024,256*256*4,0x42475241U,0);
+        assert(x.snapshotPin.begin(3,&m));
+        gB.ubwcReady=false;
+        if(compressed) gB.ubwcAnchor=m.basePa;
+        assert(x.directSlot(&s,&m)==-1);
+        assert(x.linearCopyAllowed(&m)==!compressed && m.prepared==0);
+        x.snapshotPin.end();
+        assert(x.directSlot(&s,&m)==(compressed?-2:3));
+        assert(m.prepared==!compressed);
+    }
+    std::puts("PASS UBWC copy guard with exhausted legacy slots and unregistered linear controls");
     // Re-register the same PA with a new valid offset. Simulate both
     // a direct UBW4 resource and the same companion descriptor.
     for(bool paired : {false,true}) for(bool pinned : {false,true}) {
@@ -179,9 +236,9 @@ def slots(src, sources):
     ]
     methods = "\n".join(section(src, a, b) for a, b in sections)
     methods = methods.replace(" override", "").replace('__asm__ volatile("dsb sy" ::: "memory");', "")
-    legacy_guard = src[:src.index("            const int slot=directSlot(surface,memory);")].splitlines()[-1]
+    legacy_guard = section(src, "        const bool legacyDirect=", "\n")
     methods += "\n    bool wouldUseLegacyDirect(bool nativeFull, bool half) {\n"
-    methods += legacy_guard + " return true; } return false;\n    }\n"
+    methods += legacy_guard + " return legacyDirect;\n    }\n"
     for before, after in [
         (section(harness, "static uint64_t nativeSurfaceStride(", "\n"),
          section(src, "static inline uint64_t nativeSurfaceStride(", "static inline uint8_t nativeReadSurfaceTransfer(")),

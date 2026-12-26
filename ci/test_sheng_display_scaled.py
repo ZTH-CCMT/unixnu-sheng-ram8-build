@@ -21,7 +21,8 @@ FAULTS = r"""
     const uint32_t rect[4]={0,0,w,h}, empty[4]={};
     const char *cases[]={"type","descriptor","rotate","prepare","map","va","length",
                          "prepare-copy","sleep-copy","sleep-direct","blank-rotate",
-                         "blank-prepare","blank-fill","half-busy","half-scaled-busy"};
+                         "blank-prepare","blank-fill","half-busy","half-scaled-busy",
+                         "ubwc-disabled","ubwc-half","ubwc-partial","ubwc-bypass","ubwc-full","ubwc-hard"};
     for(unsigned k=0; k<sizeof(cases)/sizeof(cases[0]); ++k) {
         gC={}; gPanelBlanked=false; native_legacy_panel_off=0;
         fault={};
@@ -30,11 +31,12 @@ FAULTS = r"""
         IOMemoryMap boot{dst.data(),gVideo.v_baseAddr,dst.size(),0};
         Display x;
         x.dispW=w; x.dispH=h; x.bootMapping=&boot; x.directBoot=true;
-        const bool busy=k>=13, blank=k>=10 && k<=12;
-        x.directOn=k==9 || busy;
+        const bool busy=k==13 || k==14, blank=k>=10 && k<=12;
+        const bool half=busy || k==16;
+        x.directOn=k==9 || busy || k>=16;
         IOMemoryDescriptor mem(src.data(),src.size());
-        FakeSurface surf(&mem,w,h,busy?pitch*2:pitch,src.size(),busy?0x52476841u:0x42475241u,0);
-        uint32_t sr[4]={0,0,w,k==14?h/2:h};
+        FakeSurface surf(&mem,w,h,half?pitch*2:pitch,src.size(),half?0x52476841u:0x42475241u,0);
+        uint32_t sr[4]={0,0,w,k==14 || k==17?h/2:h};
         auto req = blank ? makeReq(nullptr,w,h,empty,empty,1,1,0)
                          : makeReq(&surf,w,h,sr,rect,1,0,0);
         assert(x.validateSwap(&req));
@@ -50,6 +52,12 @@ FAULTS = r"""
             case 7: fault.failPrepare=2; break;
             case 8: case 9: fault.asleep=true; break;
             case 12: boot.va=nullptr; break;
+            case 15: case 16: case 17: case 18: case 19: case 20:
+                gC.gpuReady=false;
+                x.gpuBypass=k==18;
+                fault.compressed=k!=20; // -2 must itself be terminal
+                fault.slotError=k==19?-1:k==20?-2:0;
+                break;
             default: gC.gpuReady=false; break;
         }
         const auto copied=native_legacy_direct[7];
@@ -65,6 +73,8 @@ FAULTS = r"""
             ok = ok && !x.transferred && !x.validatedCount() && gC.finishCalls==1 &&
                  gC.kickCalls==1 && gC.transferCalls==1 && gC.lastTransferStatus!=kIOReturnSuccess &&
                  mem.mapped.releases==(mem.mapCalls && !fault.mapFail ? 1u : 0u);
+            if(k>=15) ok=ok && !gC.gpuWroteCalls && !gC.gpuOfferCalls && !mem.mapCalls && !fault.reads &&
+                            gC.directSlotCalls==unsigned(k>=19);
         }
         if(!ok) {
             std::fprintf(stderr,"FAIL %s: complete=%u kick=%u transfer=%u take=%u copied=%u panelOff=%u read=%u\n",
@@ -72,13 +82,14 @@ FAULTS = r"""
                          native_legacy_direct[7]-copied,native_legacy_panel_off,fault.reads);
             ++errors; continue;
         }
-        fault={}; gC={}; gVideo.v_rotate=0; boot.va=dst.data();
+        fault={}; gC={}; gVideo.v_rotate=0; boot.va=dst.data(); x.gpuBypass=false;
         if(busy) {
             x.transferred=false; // the fence callback resubmits the same head
             x.kickOnce();
             assert(gC.finishCalls==1 && !x.transferred && !x.validatedCount() && fault.takes==1);
         } else {
             surf.cls="IOSurface"; surf.mem=&mem; mem.data=src.data(); x.directOn=false;
+            surf.fmt=0x42475241u; surf.stride=pitch;
             auto next=makeReq(&surf,w,h,rect,rect,1,0,0);
             assert(x.validateSwap(&next));
             x.pendingReq=&next;
@@ -136,7 +147,7 @@ FAULTS = r"""
         std::puts("PASS: black fill, rejected wake, visible retry, stale timer/IRQ and real fence");
     }
     gVideo=savedVideo; gC={}; fault={};
-    std::puts("PASS: 13 rejected transfers release the head, 2 busy RGhA frames defer all reads then complete");
+    std::puts("PASS: 19 rejected transfers (6 UBWC before fence/copy), 2 busy RGhA frames defer all reads then complete");
 """
 
 
@@ -169,10 +180,18 @@ def build_sample(top, gop, overlay=None):
         ('struct IOMemoryDescriptor : OSObject {', '''
 static struct Fault {
     bool mapFail=false, shortMap=false, asleep=false, offer=false;
+    bool compressed=false;
+    int slotError=0;
     unsigned failPrepare=0, prepares=0, takes=0, reads=0, blanks=0;
     uint64_t presentTime=0;
 } fault;
 struct IOMemoryDescriptor : OSObject {'''),
+        # The frontend fixture exercises the real registry and descriptor
+        # lookup. Here inject their return values into the real kickOnce.
+        ('++gC.directSlotCalls;', '++gC.directSlotCalls; if(fault.slotError)return fault.slotError;'),
+        ('    int directSlot(OSObject *s, IOMemoryDescriptor *m) {',
+         '    static bool linearCopyAllowed(IOMemoryDescriptor *) {return !fault.compressed;}\n'
+         '    int directSlot(OSObject *s, IOMemoryDescriptor *m) {'),
         ('mapped = IOMemoryMap{data, 0, len, 0};',
          'if(fault.mapFail)return nullptr;\n        mapped=IOMemoryMap{data,0,len-fault.shortMap,0};'),
         ('if (off > len ||', '++fault.reads; if (off > len ||'),

@@ -202,7 +202,8 @@ enum {GpuTraceDisplayLatch};
             assert(kickOnceMultiLayer(pendingSwapRequest()));
     }
     void flipStagedNow(){assert(false);}
-    bool gpuWroteLayers(const OriginalLegacySwapRequest*,const int*,unsigned,E1Snapshot*){return true;}
+    bool holdGPU=false;
+    bool gpuWroteLayers(const OriginalLegacySwapRequest*,const int*,unsigned count,E1Snapshot*){return !count || !holdGPU;}
     void disarmFenceWatch(){}
     bool fenceWatchArmed=false;
     unsigned native_legacy_e1_stats[14]={};
@@ -480,6 +481,123 @@ CASE = r"""
         d.latchTick();
     };
     show("start");
+    if(c.rfind("pmBlank",0)==0) {
+        // Two black offers within the worker debounce. PM-off interrupts
+        // the second FLUSH. Only a queued final wake warrants un-parking.
+        assert(d.kickOnceMultiLayer(&req));tick(true,true);
+        assert(gPanelBlanked && state.confirmedBlack && gDpu9.blanked);
+        auto again=makeMlReq(empty,rects,rects,0x8000000fu,0,0xff000000u,3048,2032);
+        auto end=again;
+        enqueue(again);
+        const bool wake=c!="pmBlankOnly" && c!="pmBlankRevoke";
+        auto queueBright=[&]() {assert(d.validateSwapMultiLayer(&next));d.append(&again,&next);};
+        if(c!="pmBlankOff" && c!="pmBlankOnly")queueBright();
+        if(c=="pmBlankRevoke"){assert(d.validateSwapMultiLayer(&end));d.append(&next,&end);}
+        assert(d.setPowerState(0,nullptr)==kIOReturnSuccess && state.pmOff);
+        if(c=="pmBlankOff")queueBright();
+        d.autoKick=true;
+        for(unsigned i=0;i<70;++i)tick(false,false);
+        asleep=c!="pmBlankReady";
+        const auto before=wakeCount;
+        assert(d.setPowerState(1,nullptr)==kIOReturnSuccess && !state.pmOff);
+        checkTouch(false);
+        if(!wake) {
+            assert(wakeCount==before);
+            tick(true,true);
+            assert(d.completions==1 && d.latchRequest==&again && gPanelBlanked);
+            cancel();
+            assert(gPanelBlanked && !d.pendingSwapRequest());
+            return 0;
+        }
+        if(wakeCount>before)asleep=false;
+        tick(true,true);
+        assert(d.completions==2 && d.latchRequest==&next && gPanelBlanked);
+        checkTouch(false);
+        tick(true,true);
+        assert(!d.pendingSwapRequest() && !d.latchRequest && d.completions==3 && !gPanelBlanked);
+        checkTouch(true);
+        return 0;
+    }
+    if(c.rfind("cancelLight",0)==0) {
+        const bool quick=c=="cancelLightQuick";
+        assert(d.kickOnceMultiLayer(&req));
+        if(quick){assert(d.validateSwapMultiLayer(&next));d.append(&req,&next);}
+        tick(true,true);
+        assert(state.confirmedBlack && gDpu9.blanked && gPanelBlanked!=quick);
+        if(!quick){assert(d.validateSwapMultiLayer(&next));d.place(&next);}
+        assert(backlightOn==1);
+        const auto off=backlightOff, sleeps=standby;
+        const bool armed=c=="cancelLightArmed";
+        d.holdGPU=!armed;
+        assert(d.kickOnceMultiLayer(&next) && d.transferred);
+        assert(armed==!!d.latchRequest && armed==!!mock.mdp[flushReg]);
+        auto end=makeMlReq(empty,rects,rects,0x8000000fu,0,0xff000000u,3048,2032);
+        if(c=="cancelLightThenDark"){assert(d.validateSwapMultiLayer(&end));d.append(&next,&end);}
+        cancel();
+        assert(!d.pendingSwapRequest() && !state.reservedSlotMask && d.completions==1);
+        if(armed) {
+            assert(state.cancelledMask && d.isSlotPinned(8) && backlightOff==off && standby==sleeps);
+        } else {
+            assert(!state.cancelledMask && gPanelBlanked && backlightOff==off+1 && standby==sleeps+1);
+            checkTouch(false);
+        }
+        d.holdGPU=false;
+        auto retry=makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
+        enqueue(retry);tick(true,true);
+        assert(d.completions==2 && !gPanelBlanked && !state.cancelledMask && !d.pendingSwapRequest());
+        checkTouch(true);
+        return 0;
+    }
+    if(c.rfind("firstWake",0)==0) {
+        if(c=="firstWakeSolid")next=makeMlReq(empty,rects,rects,0x8000000fu,0,0xffdddd88u,3048,2032);
+        assert(d.kickOnceMultiLayer(&req));
+        assert(d.validateSwapMultiLayer(&next));d.append(&req,&next);
+        tick(true,true);
+        assert(gDpu9.blanked && state.confirmedBlack && !gPanelBlanked && d.pendingSwapRequest()==&next);
+        if(c=="firstWakeMap")mapFailures=2;
+        else if(c=="firstWakeAsleep")asleep=true;
+        else hooked.presentWithBackground=[](void*,const native_dpu::LayerDesc*,uint32_t,uint32_t,bool,uint64_t*){return false;};
+        d.autoKick=true;
+        assert(d.kickOnceMultiLayer(&next));hooked=*ops;asleep=false;
+        assert(state.wakeRetryPending && d.latchTimer->us==8000u && d.completions==1);
+        assert(!d.latchRequest && !backlightOff);
+        tick(true,true);
+        assert(d.latchRequest==&next && !state.wakeRetryPending);
+        tick(true,true);
+        assert(d.completions==2 && !gPanelBlanked && !gDpu9.blanked && !backlightOff);
+        checkTouch(true);
+        return 0;
+    }
+    if(c=="replaceWake" || c=="partialWake" || c=="replaceWakeBefore") {
+        assert(d.kickOnceMultiLayer(&req));tick(true,true);
+        assert(state.confirmedBlack && gPanelBlanked);
+        assert(d.validateSwapMultiLayer(&next));d.place(&next);
+        OSObject *replacement[4]={&initial};
+        const bool partial=c=="partialWake";
+        auto newer=partial?makeMlReq(empty,rects,rects,0x80000000u,0,0xff112233u,3048,2032)
+                          :makeMlReq(replacement,full,full,0x8000000fu,0,0xff000000u,3048,2032);
+        auto append=[&]() {assert(d.validateSwapMultiLayer(&newer));d.append(&next,&newer);};
+        if(c=="replaceWakeBefore")append();
+        mapFailures=2;
+        d.autoKick=true;
+        assert(d.kickOnceMultiLayer(&next));
+        if(c!="replaceWakeBefore") {
+            assert(state.wakeRetryPending);
+            append();tick(true,true);
+        }
+        if(partial) {
+            // A background delta still needs the primary page of its predecessor.
+            assert(d.latchRequest==&next && d.completions==1);
+            tick(true,true);
+        }
+        assert(d.latchRequest==&newer && d.completions==2 && !state.wakeRetryPending);
+        tick(true,true);
+        assert(!d.pendingSwapRequest() && d.completions==3 && !gPanelBlanked);
+        assert(d.shownSlot>=0 && state.slots[d.shownSlot].memory==(partial?&B:&A));
+        assert(state.curBackground==(partial?0xff112233u:0xff000000u));
+        checkTouch(true);
+        return 0;
+    }
     if(c=="queuedOrder" || c=="quickDrop") {
         // A is a real black latch whose sleep was revoked by a future
         // visible frame. B is never accepted by the hardware.
@@ -497,13 +615,20 @@ CASE = r"""
         // Last in the queue, but reuses the first physical plan slot.
         if(c=="queuedOrder")append(color1,color2);
         hooked.presentWithBackground=[](void*,const native_dpu::LayerDesc*,uint32_t,uint32_t,bool,uint64_t*){return false;};
-        assert(d.kickOnceMultiLayer(&rejected));hooked=*ops;
+        assert(d.kickOnceMultiLayer(&rejected));
         if(c=="quickDrop") {
+            d.autoKick=true;
+            for(unsigned delay:{8000u,32000u,128000u}) {
+                assert(state.wakeRetryPending && d.latchTimer->us==delay && !backlightOff);
+                gNowUs+=delay;d.latchTick();
+            }
             assert(d.completions==2 && !d.pendingSwapRequest());
             assert(gPanelBlanked && backlightOff==1 && standby==1);
             checkTouch(false);
             return 0;
         }
+        hooked=*ops;
+        assert(d.completions==2 && !state.wakeRetryPending);
         assert(!state.wantedBlack && !backlightOff && state.valLayerState[0].active);
         assert(state.valBackground==0xffabcdefu && state.curBackground==0xff000000u);
         for(auto *r:{&primary,&color1,&color2}) {
@@ -1158,7 +1283,11 @@ def main():
              'queueFull', 'presentRetry', 'solidRetry', 'routeRetry', 'presentExhaust', 'pmDuringWake', 'solidPm',
              'bgRejected', 'bgQueued', 'bgCancelled', 'bgAccepted', 'colorOnly', 'cursorPartial',
              'lostSource', 'lostSourceQueued', 'mapRetry', 'mapMulti', 'mapExhaust',
-             'mapSecond', 'mapInvalid', 'queuedOrder', 'quickDrop')
+             'mapSecond', 'mapInvalid', 'queuedOrder', 'quickDrop',
+             'pmBlankBefore', 'pmBlankOff', 'pmBlankOnly', 'pmBlankRevoke', 'pmBlankReady',
+             'cancelLight', 'cancelLightQuick', 'cancelLightThenDark', 'cancelLightArmed',
+             'firstWakeMap', 'firstWakePresent', 'firstWakeAsleep', 'firstWakeSolid',
+             'replaceWake', 'partialWake', 'replaceWakeBefore')
     with tempfile.TemporaryDirectory(prefix='sheng-black-') as folder:
         src = Path(folder) / 'black.cpp'
         exe = src.with_suffix('.exe' if os.name == 'nt' else '')

@@ -92,6 +92,8 @@ def main():
     tree = work / 'tree'
     runtime = work / 'runtime'
     boot_args = set(board['payload']['kernel_args'])
+    require([arg for arg in board['payload']['kernel_args'] if arg.startswith('audio=')] == ['audio=4'],
+            'Normal iPadOS boots need mic and playback without the synthetic power press')
     require({'data-persist=2', 'touch=4', 'touch-hid=1', 'buttons=1'} <= boot_args
             and 'touch-split=1' not in boot_args, 'Unexpected iPadOS input or persistence settings')
     sys.path.insert(0, str(core / 'scripts'))
@@ -189,7 +191,7 @@ def main():
     payload_report = work / 'payload/payload.json'
     payload_info = json_file(payload_report)
     packed_args = payload_info['kernel_args'].split()
-    for key in ('fb-half', 'dpu-scanout', 'log-display'):
+    for key in ('fb-half', 'dpu-scanout', 'log-display', 'audio'):
         require([a for a in packed_args if a.startswith(key + '=')] ==
                 [a for a in board['payload']['kernel_args'] if a.startswith(key + '=')],
                 f'Packed display option differs from sheng profile: {key}')
