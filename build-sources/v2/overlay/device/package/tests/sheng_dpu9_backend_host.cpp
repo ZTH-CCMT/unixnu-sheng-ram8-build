@@ -687,6 +687,54 @@ int main() {
     expectBusy(1, false);
     ops->stop(ops->context);
     check(counter() == 0u, "stopped panel");
+
+    // 10. A confirmed black frame detaches the pipes but leaves SRC_FORMAT
+    // and UNPACK_PAT intact. Never use those registers as a BGRA template.
+    mock.mdp[0x3526c] = 1u;
+    const auto presentFormat = [&](uint32_t fmt, uint8_t transfer, uint32_t stride,
+                                   uint32_t expectedFmt, uint32_t expectedPat, uint32_t expectedFp) {
+        native_dpu::LayerDesc surface{};
+        surface.active = true;
+        surface.iova = 0x10000000u;
+        surface.geom = {0,0,3048,2032,0,0,3048,2032};
+        surface.format = fmt;
+        surface.transfer = transfer;
+        surface.stride = stride;
+        uint64_t hint = 0;
+        assert(ops->canScanout(ops->context, &surface, 1));
+        assert(ops->presentWithBackground(ops->context, &surface, 1, 0xff000000u, true, &hint));
+        assert(gDpu9.lastPlan.count == 2);
+        for (unsigned j = 0; j < gDpu9.lastPlan.count; ++j) {
+            const auto pipe = sm8550_dpu9::ssppBase(gDpu9.lastPlan.items[j].pipe);
+            check(mock.mdp[pipe + 0x30u] == expectedFmt, "restart pixel size");
+            check(mock.mdp[pipe + 0x34u] == expectedPat, "restart channel order");
+            check((mock.mdp[pipe + 0x24u] & 0xffffu) == stride, "restart pitch");
+            check(mock.mdp[pipe + 0x200u] == expectedFp, "restart FP16 conversion");
+        }
+        mock.mdp[flush] = 0;
+        ++mock.mdp[0x350ac];
+        assert(ops->pollLatched(ops->context, nullptr));
+    };
+    for (bool drain : {true, false}) {
+        assert(ops->start(ops->context, 3048, 2032, 120));
+        presentFormat(native_dpu::kFmtRgba16f, 1, 24576, 0x337ff, 0x03010002, 0x10);
+        if (drain) {
+            assert(ops->blank(ops->context, true));
+            mock.mdp[flush] = 0;
+            ++mock.mdp[0x350ac];
+            assert(ops->pollLatched(ops->context, nullptr));
+        }
+        ops->stop(ops->context);
+        assert(ops->start(ops->context, 3048, 2032, 120));
+        if (drain) {
+            mock.mdp[v0 + 0x200u] = 0x10;
+            mock.mdp[v1 + 0x200u] = 0x10;
+            presentFormat(native_dpu::kFmtRgba16f, 0, 24576, 0x337ff, 0x03010002, 0);
+        }
+        presentFormat(native_dpu::kFmtBgra8, 0, 12288, 0x237ff, 0x03020001, 0);
+        ops->stop(ops->context);
+    }
+    if (!errors) std::puts("PASS FP16 to BGRA restart with and without a drained black frame");
     if (errors) return 1;
 
     std::printf("PASS: ShengDpu9Backend v2 host test (2-LM src_split, 4-layer default, DP-safe 0x0f0f slots, LM0+1 blend, VIG0 QoS, SmartDMA REC1, CTL_LAYER_EXT4, DMA4/5 release, split QSEED4+CSC10, UBWC data+meta, 3-stage busy)\n");

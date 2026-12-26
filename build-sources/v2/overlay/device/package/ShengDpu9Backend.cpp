@@ -520,8 +520,8 @@ struct Dpu9State {
     bool hasAppliedBg = false;
     uint32_t appliedBg = 0u;
     uint32_t refreshHz = kShengDefaultHz;
-    uint32_t defaultBgraFmt = 0x000237ffu;
-    uint32_t defaultBgraPat = 0x03020001u;
+    static constexpr uint32_t defaultBgraFmt = 0x000237ffu;
+    static constexpr uint32_t defaultBgraPat = 0x03020001u;
     Vig0QosSnapshot vig0Qos{};
     uint32_t qseedOpSaved[sm8550_dpu9::kVigCount] = {};
 
@@ -534,6 +534,8 @@ struct Dpu9State {
     uint32_t initedPipeMask = 0u;
     uint32_t ubwcPipeMask = 0u;
     uint32_t cscPipeMask = 0u;
+    // Tracks FP16 conversion writes still requiring a reset. Software stop
+    // doesn't clear SSPP registers. Consume these bits on the next full program.
     uint32_t cpPipeMask = 0u;
     bool ubwcReady = false;
     uint32_t ubwcDecVer = 0u;
@@ -931,7 +933,7 @@ static void programPipeRec0(Dpu9State &st, const sm8550_dpu9::rm::Assign &a,
             }
             const auto srcTr = static_cast<sm8550_dpu9::Transfer>(L.transfer);
             const uint32_t fpOp = pf.isFp16 ? sm8550_dpu9::fp16OpMode(srcTr, sm8550_dpu9::Transfer::Sdr) : 0u;
-            if (fpOp || (st.cpPipeMask & pBit)) {
+            if (pf.isFp16 || (st.cpPipeMask & pBit)) {
                 st.io.wrMdp(st.io.cookie, base + sm8550_dpu9::kSsppFp16Rec0Offset, fpOp);
                 if (fpOp) st.cpPipeMask |= pBit;
                 else st.cpPipeMask &= ~pBit;
@@ -1118,7 +1120,6 @@ static bool dpu9Start(void *ctx, uint32_t width, uint32_t height, uint32_t hz) {
     st->ubwcReady = false;
     st->ubwcPipeMask = 0u;
     st->cscPipeMask = 0u;
-    st->cpPipeMask = 0u;
     st->usedPipeMask = 0x3u;   // UEFI boot scans on VIG0 + VIG1
     st->usedMrMask = 0u;
     st->initedPipeMask = 0x3u; // VIG0 + VIG1 are pre-initialized by UEFI
@@ -1170,12 +1171,9 @@ static bool dpu9Start(void *ctx, uint32_t width, uint32_t height, uint32_t hz) {
     st->srcSplit = (st->topo.mixers >= 2u) &&
                    (vig1OutXy == st->topo.sliceWidth() || (lm1Op & (1u << 31)) != 0u);
 
-    // Snapshot live UEFI VIG0 format and QoS/LUT/CDP/CLK once for initializing VIG2..3 and DMA0..5.
-    const uint32_t liveFmt = st->io.rdMdp(st->io.cookie, vig0 + sm8550_dpu9::kSsppSrcFormat) & ~(3u << 30);
-    const uint32_t livePat = st->io.rdMdp(st->io.cookie, vig0 + sm8550_dpu9::kSsppSrcUnpackPat);
-    if (liveFmt) st->defaultBgraFmt = liveFmt;
-    if (livePat) st->defaultBgraPat = livePat;
-
+    // VIG0 may still describe the last RGhA, l10r or compressed scanout after
+    // a confirmed blank. Keep the board's linear BGRA format and channel order.
+    // Only the QoS/LUT/CDP/CLK snapshot below is reusable across formats.
     st->vig0Qos.fetchCfg   = st->io.rdMdp(st->io.cookie, vig0 + sm8550_dpu9::kSsppFetchConfig);
     st->vig0Qos.dangerLut  = st->io.rdMdp(st->io.cookie, vig0 + kSsppDangerLut);
     st->vig0Qos.safeLut    = st->io.rdMdp(st->io.cookie, vig0 + kSsppSafeLut);
@@ -1217,7 +1215,6 @@ static void dpu9Stop(void *ctx) {
     st->hasAppliedBg = false;
     st->ubwcPipeMask = 0u;
     st->cscPipeMask = 0u;
-    st->cpPipeMask = 0u;
     st->usedPipeMask = 0u;
     st->usedMrMask = 0u;
     st->initedPipeMask = 0u;

@@ -87,7 +87,7 @@
     "device/package/ShengDpu9Backend.cpp": {
       "repository": "device",
       "path": "package/ShengDpu9Backend.cpp",
-      "sha256": "23c85e09dea520272437b92d5586a9165a491e62d0e2b22a810670f264763dc2",
+      "sha256": "6e5b2dba02d807b838556cdf9adcd3268ddc376251622946c6b515e955f8efcb",
       "before_sha256": "a267b0b42133ab6b176d945a71a510476e709f19e8f5c2fc3a19ae2a07493d4f"
     },
     "device/package/LegacyDisplayProbe.cpp": {
@@ -153,7 +153,7 @@
     "device/package/tests/sheng_dpu9_backend_host.cpp": {
       "repository": "device",
       "path": "package/tests/sheng_dpu9_backend_host.cpp",
-      "sha256": "9c28d8440681e76856739de9be925707f4aaa9a448297d0b1fd158e83597bfba",
+      "sha256": "1e54738679b4f0fdaf38035d9b90ef28f3459b0696758e4f92201a2c3a5af64f",
       "before_sha256": "a8384ce87287fa1609fd263ee5b1c5594cf91148518cba882f5963a24a7a80c0"
     },
     "device/package/TouchProbe.cpp": {
