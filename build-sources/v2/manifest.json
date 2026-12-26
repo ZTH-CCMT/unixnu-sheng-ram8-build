@@ -75,7 +75,7 @@
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
-      "sha256": "181063ff1f094bb46c57994b4abe5203126416ca1a5417cbecacb0e10a83e156",
+      "sha256": "35aa19a5a5f1760df49b51f441429eb39ef374fd9c21fab9acda54bf8323eb8e",
       "before_sha256": "95e1773873604046f6bcc67a495f790e0ba4c74458f58d3918c73f71fce32fc3"
     },
     "device/drivers/ShengHidInput/test_touch_timer.py": {
@@ -87,7 +87,7 @@
     "device/package/ShengDpu9Backend.cpp": {
       "repository": "device",
       "path": "package/ShengDpu9Backend.cpp",
-      "sha256": "417dbd606f335bc2aa2bdb5f83fb0adb249a62058660663764a09701b78a50ce",
+      "sha256": "8d44a1e1182e586f7546868a97b77588b6a7e2e67c76a6fe4d16964469ca0848",
       "before_sha256": "a267b0b42133ab6b176d945a71a510476e709f19e8f5c2fc3a19ae2a07493d4f"
     },
     "device/package/LegacyDisplayProbe.cpp": {
@@ -153,7 +153,7 @@
     "device/package/tests/sheng_dpu9_backend_host.cpp": {
       "repository": "device",
       "path": "package/tests/sheng_dpu9_backend_host.cpp",
-      "sha256": "451457b88e64e3172ff4294c24074eda02c270cce1b7f52da497a96fcf393639",
+      "sha256": "6b67eaf13f9024d6acb33d2949307e224a3dc94f93363ac6960332fdd11c81b2",
       "before_sha256": "a8384ce87287fa1609fd263ee5b1c5594cf91148518cba882f5963a24a7a80c0"
     },
     "device/package/TouchProbe.cpp": {
@@ -203,6 +203,18 @@
       "path": "QcomDwc3.cpp",
       "sha256": "cc7343e28090b38f08b061c6b2629c58a48d4309e4788f044dddd77f45d44375",
       "before_sha256": "90a4069ebc2390f89a0ec90d90e04e4a3c84ffb9eaa7906bf372028b07bdbd45"
+    },
+    "UniXNU/drivers/Adreno740/NativeAdrenoABI.h": {
+      "repository": "UniXNU/drivers/Adreno740",
+      "path": "NativeAdrenoABI.h",
+      "sha256": "04278048629360648678f8de2c61c2fbd61bd8e02361df6c5259eb23f509c1a2",
+      "before_sha256": "94c04889d1a1659311a8e0775e7a5ed8b2adfdcf590e7aff54f5da59c5df4584"
+    },
+    "UniXNU/drivers/Adreno740/NativeAdrenoUserClient.cpp": {
+      "repository": "UniXNU/drivers/Adreno740",
+      "path": "NativeAdrenoUserClient.cpp",
+      "sha256": "f041ff6b04afff676d63350efac12635af4d753838712b713c2b733ae08ed52b",
+      "before_sha256": "46a5aa0062701a3f21d9f31589d09c14ec3c50d80612e307e2a0bdadff3e9dd6"
     }
   }
 }

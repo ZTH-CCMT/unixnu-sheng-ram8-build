@@ -27,6 +27,7 @@ struct MockRegs {
     uint64_t ticks = 1000u;
     uint32_t hbb = 15u;
     uint32_t barriers = 0u;
+    unsigned startupProbes = 0u, prematureModes = 0u;
     unsigned flushReads = 0u, clearAfter = 0u;
 };
 
@@ -34,6 +35,10 @@ uint32_t mRdMdss(void *c, uint32_t o) { auto *m = static_cast<MockRegs *>(c); re
 void     mWrMdss(void *c, uint32_t o, uint32_t v) { static_cast<MockRegs *>(c)->mdss[o] = v; }
 uint32_t mRdMdp(void *c, uint32_t o) {
     auto *m = static_cast<MockRegs *>(c);
+    if (m->startupProbes) {
+        ++m->startupProbes;
+        m->prematureModes += native_adreno_dpu_ubwc_mode() != 0u;
+    }
     if (o == 0x15018u) {
         ++m->flushReads;
         if (m->clearAfter && !--m->clearAfter) m->mdp[o] = 0u;
@@ -92,7 +97,13 @@ int main() {
     assert((ops->capabilities & native_dpu::kCapDefaultMultiLayer) != 0u);
     assert((ops->capabilities & native_dpu::kCapUbwcCompanion) != 0u);
 
+    native_dpu9_ubwc_mode = 2;
+    assert(native_adreno_dpu_ubwc_mode() == 0u);
+    mock.startupProbes = 1u;
     assert(ops->start(ops->context, 3048u, 2032u, 120u));
+    assert(mock.startupProbes > 1u && mock.prematureModes == 0u);
+    mock.startupProbes = 0u;
+    assert(native_adreno_dpu_ubwc_mode() == 2u);
     assert(gDpu9.topo.mixers == 2u && gDpu9.topo.sliceWidth() == 1524u);
     assert(gDpu9.srcSplit);
     assert(gDpu9.ubwc.highestBankBit == 15u);
@@ -398,6 +409,43 @@ int main() {
     assert(!native_dpu_ubwc_companion_matches(0x931000000ull, nullptr, true));
     native_adreno_clear_ubwc_by_companion(&dummyComp);
     assert(native_dpu_ubwc_companion_matches(0x931000000ull, &dummyComp, false));
+    // A recycled PA can still point at the exact same companion descriptor.
+    // Exercise each metadata field independently, with and without a companion.
+    for (bool paired : {false, true}) {
+        constexpr uint64_t anchor = 0x932000000ull;
+        void *desc = paired ? &dummyComp : nullptr;
+        const native_dpu::UbwcInfo linear{};
+        const native_dpu::UbwcInfo old{true, 98304u, 12288u, 192u, 25133056u};
+        auto add = [&](const native_dpu::UbwcInfo &u) {
+            if (paired) return native_adreno_note_ubwc_companion(anchor, desc, u.totalBytes,
+                u.pixelOffset, u.pixelPitch, u.flagPitch);
+            return native_adreno_note_ubwc_surface(anchor, u.totalBytes, u.pixelOffset,
+                u.pixelPitch, u.flagPitch);
+        };
+        auto remove = [&]() {
+            if (paired) native_adreno_clear_ubwc_by_companion(desc);
+            else native_adreno_clear_ubwc_surface(anchor);
+        };
+        assert(native_dpu_ubwc_layout_matches(anchor, nullptr, &linear));
+        assert(add(old));
+        assert(native_dpu_ubwc_layout_matches(anchor, desc, &old));
+        assert(!native_dpu_ubwc_layout_matches(anchor, nullptr, &linear));
+        remove();
+        for (unsigned field = 0; field < 4; ++field) {
+            auto changed = old;
+            if (field == 0) changed.pixelOffset += 4096;
+            if (field == 1) changed.pixelPitch -= 256;
+            if (field == 2) changed.flagPitch += 64;
+            if (field == 3) changed.totalBytes += 4096;
+            assert(add(changed));
+            assert(native_dpu_ubwc_companion_matches(anchor, desc, true));
+            assert(!native_dpu_ubwc_layout_matches(anchor, desc, &old));
+            assert(native_dpu_ubwc_layout_matches(anchor, desc, &changed));
+            remove();
+            assert(!native_dpu_ubwc_layout_matches(anchor, desc, &changed));
+        }
+    }
+    std::puts("PASS UBWC same-anchor offset, pitch, flag pitch and size changes");
     native_dpu_set_scanout_slot(0u, 0u);
     native_dpu_set_scanout_slot(4u, 0u);
     native_dpu_set_scanout_slot(11u, 0u);
@@ -667,6 +715,7 @@ int main() {
     expectBusy(slots, false);
     assert(gReleaseEvents == beforeStop + 1u && !gDpu9.busy.hasRetained());
     assert(!gDpu9.started && !native_dpu_ubwc_ready());
+    assert(native_adreno_dpu_ubwc_mode() == 0u);
     std::puts("PASS cancelled scanout retention, repeated updates, counted blank, capacity guard and stop");
 
     // 9. Verify UBWC 4.0 (0x40000000) maps ctrl2=2 (not 3).
@@ -675,6 +724,7 @@ int main() {
     assert(ops->start(ops->context, 3048u, 2032u, 120u));
     assert(native_dpu_ubwc_ready());
     assert(native_dpu_ubwc_hbb() == 16u);
+    assert(native_adreno_dpu_ubwc_mode() == 2u);
     assert(mock.mdss[kMdssUbwcStaticReg] == 0x103eu);
     assert(mock.mdss[kMdssUbwcCtrl2Reg] == 2u);
     assert(mock.mdss[kMdssUbwcPredModeReg] == 1u);
@@ -768,6 +818,44 @@ int main() {
         ops->stop(&state);
         assert(ops->start(&state, 3048, 2032, 120));
     };
+    // A firmware YUV/scaled handoff is not the RGB bypass configuration.
+    // Seed unrelated bits too, so zeroing the entire register cannot pass.
+    for (unsigned first : {0u, 1u, 2u}) {
+        MockRegs regs = bank;
+        Dpu9State cold{};
+        cold.io = state.io;
+        cold.io.cookie = &regs;
+        for (auto v : {v0, v1}) {
+            regs.mdp[v + 0x1a00u] = 0x83u;
+            regs.mdp[v + 0xa04u] = 0x20034401u;
+        }
+        assert(ops->start(&cold, 3048, 2032, 120));
+        for (auto v : {v0, v1}) {
+            assert(regs.mdp[v + 0x1a00u] == 0x83u && regs.mdp[v + 0xa04u] == 0x20034401u);
+        }
+        auto rgb = layers[0];
+        if (first == 1u) {
+            rgb.format = native_dpu::kFmtRgba16f;
+            rgb.stride = 24576;
+            rgb.mrEligible = false;
+        }
+        for (unsigned step = 0; step < 3; ++step) {
+            if (first == 2u && !step) assert(ops->blank(&cold, true));
+            else assert(ops->present(&cold, &rgb, 1u, true, nullptr));
+            regs.mdp[flush] = 0;
+            ++regs.mdp[0x350ac];
+            assert(ops->pollLatched(&cold, nullptr));
+            for (auto v : {v0, v1}) {
+                check(regs.mdp[v + 0x1a00u] == 0x80u, "RGB/blank clears inherited CSC10 mode bits");
+                check(regs.mdp[v + 0xa04u] == 0x20034400u, "RGB/blank clears inherited QSEED enable");
+            }
+            rgb.iova += 0x04000000u;
+        }
+        assert(cold.fastFlips == (first == 2u ? 1u : 2u));
+        ops->stop(&cold);
+    }
+    if (!errors) std::puts("PASS cold VIG CSC10/QSEED handoff on BGRA, RGhA, blank and fast flips");
+
     assert(ops->start(&state, 3048, 2032, 120));
     assert(state.srcSplit);
     // The firmware's live frame must not change until the first commit.

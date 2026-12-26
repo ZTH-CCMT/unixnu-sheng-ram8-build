@@ -23,6 +23,41 @@ def section(text, begin, end):
 # Force canScanout/present and mapping failures in both the low slots and the
 # high slots in the DP-safe mask, with and without an existing direct page.
 SLOT_CASES = r"""
+    // Re-register the same PA with a new valid offset. Simulate both
+    // a direct UBW4 resource and the same companion descriptor.
+    for(bool paired : {false,true}) for(bool pinned : {false,true}) {
+        gB={};
+        Display x{};
+        Display::MultiLayerState st{};
+        x.ml=&st;
+        st.slotMask=1u;
+        for(unsigned j=0;j<4;++j) st.shownSlots[j]=st.pendingSlots[j]=st.stagedSlots[j]=-1;
+        IOMemoryDescriptor m(0x91000000ULL, 512*1024), comp(0x92000000ULL, 512*1024);
+        FakeSurface s(&m,256,256,1024,256*256*4,0x42475241U,0);
+        gB.ubwcAnchor=m.basePa;
+        gB.ubwcComp=paired?&comp:nullptr;
+        gB.ubwcTotal=512*1024; gB.ubwcOff=4096;
+        gB.ubwcPitch=1024; gB.ubwcFlag=64;
+        auto slot=[&](){return x.directSlot(&s,&m,256,256,false);};
+        assert(slot()==0 && st.slots[0].ubwc.pixelOffset==4096);
+        gB.failMap=1;
+        assert(slot()==0 && gB.failMap==1); // unchanged layout reuses the slot
+        gB.failMap=0;
+        if(pinned) {
+            st.shownSlots[0]=0;
+            st.slotMask=3u;
+        }
+        gB.ubwcOff=8192;
+        int fresh=slot();
+        assert(fresh==(pinned?1:0) && st.slots[fresh].ubwc.pixelOffset==8192);
+        if(pinned) assert(st.slots[0].ubwc.pixelOffset==4096);
+        assert((paired?comp:m).prepared==(pinned?2:1));
+        gB.ubwcOff=4096; gB.ubwcFlag=128; // flag plane no longer covers 256 rows
+        assert(slot()==-2);
+        if(pinned) assert(st.slots[0].ubwc.pixelOffset==4096);
+        assert((paired?comp:m).prepared==(pinned?1:0));
+    }
+    std::puts("PASS UBWC re-registration with pinned and reusable slots for both backing types");
     // A padded allocation can fit both the 16-line pitch and all linear
     // rows. NativeAdrenoMetalV2 still writes row 1 at +256, not +4096.
     for(unsigned bytes : {1024u, 16384u, 32768u}) {
@@ -159,6 +194,14 @@ def slots(src, sources):
          "static bool sheng_display_standby_scanout_begin(void **t){*t=nullptr;return true;}\n"
          "static void sheng_display_standby_scanout_end(void *){}"),
         ("    Display d;", "    Display d{};"),  # IOKit zero-initializes the driver.
+        ("static void native_dpu_set_scanout_slot(", """
+[[maybe_unused]] static bool native_dpu_ubwc_layout_matches(uint64_t pa, const void *comp,
+                                                            const native_dpu::UbwcInfo *u) {
+    if (!gB.ubwcAnchor || gB.ubwcAnchor != pa) return !u->active;
+    return u->active && gB.ubwcComp == comp && u->pixelOffset == gB.ubwcOff &&
+           u->pixelPitch == gB.ubwcPitch && u->flagPitch == gB.ubwcFlag && u->totalBytes == gB.ubwcTotal;
+}
+static void native_dpu_set_scanout_slot("""),
         ("unsigned presentCalls = 0;", "bool failPresent=false; unsigned failMap=0, presentCalls=0;"),
         ("++gB.presentCalls;", "++gB.presentCalls; if(gB.failPresent)return false;"),
         ("assert(count > 0u);", "assert(count > 0u); if(gB.failMap){--gB.failMap;return 0;}"),

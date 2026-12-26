@@ -149,8 +149,12 @@ static void sheng_display_standby_scanout_end(void *) {}
 #include <string>
 #include "NativeScanReturn.h"
 static uint64_t mapped[native_dpu::kMaxDirectSlots]={};
+static unsigned mapFailures=0, mapSkip=0, mappingCalls=0;
 static uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) {
     assert(slot<native_dpu::kMaxDirectSlots && pages && count);
+    ++mappingCalls;
+    if(mapSkip)--mapSkip;
+    else if(mapFailures){--mapFailures;return 0;}
     mapped[slot]=pages[0];
     return 0x10000000u+slot*0x04000000u;
 }
@@ -428,6 +432,11 @@ CASE = r"""
     }
     const bool directABC=c=="visibleCancel" || pressure;
     if(directABC)req=next;
+    if(c.rfind("bg",0)==0)req=makeMlReq(empty,rects,rects,0x8000000fu,0,0xff00ff11u,3048,2032);
+    if(c=="colorOnly")req=makeMlReq(empty,rects,rects,0x80000000u,0,0xff113377u,3048,2032);
+    OSObject *overlayOnly[4]={nullptr,&bright};
+    uint32_t overlayRects[4][4]={{},{0,0,128,128}};
+    if(c=="cursorPartial")req=makeMlReq(overlayOnly,overlayRects,overlayRects,2u,0,0u,3048,2032);
     assert(d.validateSwapMultiLayer(&req));
     d.place(&req);
     assert(d.pendingSwapRequest()==&req && d.validatedCount()==1);
@@ -471,6 +480,153 @@ CASE = r"""
         d.latchTick();
     };
     show("start");
+    if(c=="queuedOrder" || c=="quickDrop") {
+        // A is a real black latch whose sleep was revoked by a future
+        // visible frame. B is never accepted by the hardware.
+        auto rejected=makeMlReq(empty,rects,rects,0x8000000fu,0,0xff00ff11u,3048,2032);
+        auto primary=makeMlReq(pages,full,full,1u,0,0u,3048,2032);
+        auto color1=makeMlReq(empty,rects,rects,0x80000000u,0,0xff123456u,3048,2032);
+        auto color2=makeMlReq(empty,rects,rects,0x80000000u,0,0xffabcdefu,3048,2032);
+        auto append=[&](auto &before,auto &after) {
+            assert(d.validateSwapMultiLayer(&after));d.append(&before,&after);
+        };
+        append(req,rejected);
+        if(c=="queuedOrder"){append(rejected,primary);append(primary,color1);}
+        assert(d.kickOnceMultiLayer(&req));tick(true,true);
+        assert(gDpu9.blanked && !gPanelBlanked && !backlightOff);
+        // Last in the queue, but reuses the first physical plan slot.
+        if(c=="queuedOrder")append(color1,color2);
+        hooked.presentWithBackground=[](void*,const native_dpu::LayerDesc*,uint32_t,uint32_t,bool,uint64_t*){return false;};
+        assert(d.kickOnceMultiLayer(&rejected));hooked=*ops;
+        if(c=="quickDrop") {
+            assert(d.completions==2 && !d.pendingSwapRequest());
+            assert(gPanelBlanked && backlightOff==1 && standby==1);
+            checkTouch(false);
+            return 0;
+        }
+        assert(!state.wantedBlack && !backlightOff && state.valLayerState[0].active);
+        assert(state.valBackground==0xffabcdefu && state.curBackground==0xff000000u);
+        for(auto *r:{&primary,&color1,&color2}) {
+            assert(d.pendingSwapRequest()==r && d.kickOnceMultiLayer(r) && d.latchRequest==r);
+            tick(true,true);
+            assert(state.curBackground==(r==&primary?0xff000000u:r==&color1?0xff123456u:0xffabcdefu));
+            assert(state.curLayerState[0].active && d.shownSlot>=0 && state.slots[d.shownSlot].memory==&B);
+            assert(!d.scanReturn.back(&B) && !gPanelBlanked && !backlightOff);
+        }
+        assert(!d.pendingSwapRequest() && d.completions==5 && !d.validatedCount());
+        return 0;
+    }
+    if(c.rfind("bg",0)==0) {
+        // C explicitly disables plane 0 but does not supply a background.
+        // Its predecessor B is either refused, cancelled, or actually latched.
+        auto tail=makeMlReq(empty,rects,rects,1u,1u,0u,3048,2032);
+        const bool pre=c=="bgQueued" || c=="bgAccepted";
+        if(pre){assert(d.validateSwapMultiLayer(&tail));d.append(&req,&tail);}
+        if(c=="bgQueued" || c=="bgRejected")
+            hooked.presentWithBackground=[](void*,const native_dpu::LayerDesc*,uint32_t,uint32_t,bool,uint64_t*){return false;};
+        assert(d.kickOnceMultiLayer(&req));hooked=*ops;
+        if(c=="bgCancelled")cancel();
+        if(c=="bgAccepted")tick(true,true);
+        const uint32_t bg=c=="bgAccepted"?0xff00ff11u:0xff000000u;
+        assert(state.valBackground==bg && state.curBackground==bg);
+        if(!pre){assert(d.validateSwapMultiLayer(&tail));d.place(&tail);}
+        assert(d.pendingSwapRequest()==&tail && state.wantedBlack==(c=="bgAccepted"?nullptr:&tail));
+        assert(d.kickOnceMultiLayer(&tail) && d.latchRequest==&tail);
+        tick(true,true);
+        assert(state.curBackground==bg && gDpu9.lastLayout.background==bg && !d.pendingSwapRequest());
+        assert(gPanelBlanked==(c!="bgAccepted"));
+        checkTouch(!gPanelBlanked);
+        return 0;
+    }
+    if(c=="colorOnly" || c=="cursorPartial") {
+        assert(d.kickOnceMultiLayer(&req));
+        assert(mock.mdp[flushReg] && !d.completions && d.latchRequest==&req);
+        assert(state.curBackground==0xff000000u && !state.curLayerState[1].active);
+        tick(false,true);
+        assert(!d.completions && d.latchRequest==&req);
+        tick(true,true);
+        assert(d.completions==1 && d.shownSlot==oldSlot && !d.scanReturn.back(&A));
+        if(c=="colorOnly") {
+            assert(state.curBackground==0xff113377u && gDpu9.lastLayout.background==0xff113377u);
+            return 0;
+        }
+        // Keep both pages, move just plane 1. The existing cursor shortcut
+        // must still work. Changing the background too needs a real latch.
+        assert(state.curLayerState[1].active && state.shownSlots[1]>=0);
+        const auto oldMappings=mappingCalls;
+        uint32_t dst[4][4]={{},{32,128,128,128}};
+        auto moved=makeMlReq(overlayOnly,overlayRects,dst,2u,0,0u,3048,2032);
+        assert(d.validateSwapMultiLayer(&moved));d.place(&moved);
+        assert(d.kickOnceMultiLayer(&moved) && d.completions==2 && !d.latchRequest);
+        assert(state.curLayerState[1].geom.dx==32 && state.curLayerState[1].geom.dy==128);
+        tick(true,true);
+        for(unsigned i=0;i<64;++i) {
+            dst[1][0]=64u+i;
+            auto color=makeMlReq(overlayOnly,overlayRects,dst,0x80000002u,0,0xff112200u+i,3048,2032);
+            enqueue(color);
+            assert(state.curBackground!=0xff112200u+i);
+            tick(true,true);
+            assert(d.completions==3+i && d.shownSlot==oldSlot && !d.scanReturn.back(&A));
+            assert(state.curBackground==0xff112200u+i && state.curLayerState[1].geom.dx==64u+i);
+            assert(!d.latchRequest && !d.pendingSwapRequest() && mappingCalls==oldMappings);
+        }
+        return 0;
+    }
+    if(c=="lostSource" || c=="lostSourceQueued" || c.rfind("map",0)==0) {
+        assert(d.kickOnceMultiLayer(&req));tick(true,true);
+        assert(gPanelBlanked && gDpu9.blanked && d.completions==1 && backlightOff==1);
+        auto tail=makeMlReq(empty,rects,rects,2u,2u,0u,3048,2032);
+        IOMemoryDescriptor C(0x970000000ull,128*128*4);
+        FakeSurface overlay(&C,128,128,512,128*128*4,0x42475241U,0);
+        const bool multi=c=="mapMulti" || c=="mapSecond";
+        if(multi) {
+            OSObject *mixed[4]={&bright,&overlay};
+            uint32_t rect[4][4]={{0,0,3048,2032},{0,0,128,128}};
+            next=makeMlReq(mixed,rect,rect,0x8000000fu,0,0xff000000u,3048,2032);
+        }
+        assert(d.validateSwapMultiLayer(&next));d.place(&next);
+        if(c=="lostSourceQueued"){assert(d.validateSwapMultiLayer(&tail));d.append(&next,&tail);}
+        const auto mappings=mappingCalls;
+        if(c=="lostSource" || c=="lostSourceQueued" || c=="mapInvalid") {
+            if(c=="mapInvalid")++B.basePa;
+            else bright.mem=nullptr; // invalid after validation, never retry
+            assert(d.kickOnceMultiLayer(&next));bright.mem=&B;
+            assert(!state.wakeRetryPending && mappingCalls==mappings && d.completions==2);
+        } else {
+            d.autoKick=true;
+            mapSkip=c=="mapSecond"?1u:0u;
+            mapFailures=multi?1u:c=="mapExhaust"?8u:2u;
+            assert(d.kickOnceMultiLayer(&next));
+            for(unsigned i=0;i<(c=="mapExhaust"?3u:1u);++i) {
+                assert(state.wakeRetryPending && !state.reservedSlotMask && !state.allocatingSlotMask);
+                assert(d.completions==1 && d.pendingSwapRequest()==&next && !d.latchRequest && !C.prepared);
+                assert(B.prepared==(c=="mapSecond"?1:0));
+                assert(d.latchTimer->us==(8000u<<(2*i)));
+                gNowUs+=d.latchTimer->us;d.latchTick();
+            }
+            assert(!mapFailures && !state.wakeRetryPending && !state.reservedSlotMask);
+            if(c!="mapExhaust") {
+                assert(d.latchRequest==&next && d.completions==1 && gPanelBlanked);
+                tick(true,true);
+                assert(!gPanelBlanked && !gDpu9.blanked && !d.pendingSwapRequest() && d.completions==2);
+                assert(state.curLayerState[0].active && state.curLayerState[1].active==multi);
+                assert(B.prepared==1 && C.prepared==int(multi));
+                checkTouch(true);
+                return 0;
+            }
+            assert(mappingCalls==mappings+8 && !B.prepared && d.completions==2 && !d.pendingSwapRequest());
+        }
+        assert(!state.valLayerState[0].active && !state.curLayerState[0].active && gPanelBlanked);
+        if(c!="lostSourceQueued")assert(backlightOff==2 && !d.pendingSwapRequest());
+        const auto earlyOns=backlightOn;
+        if(c!="lostSourceQueued"){assert(d.validateSwapMultiLayer(&tail));d.place(&tail);}
+        assert(backlightOn==earlyOns && state.wantedBlack==&tail && d.pendingSwapRequest()==&tail);
+        assert(d.kickOnceMultiLayer(&tail) && d.latchRequest==&tail);tick(true,true);
+        assert(d.completions==3 && !d.pendingSwapRequest() && !state.wakeRetryRequest);
+        assert(gPanelBlanked && gDpu9.blanked && !native_legacy_scan_return[2]);
+        checkTouch(false);
+        return 0;
+    }
     if(c=="normal")checkTouch(true); // Validation is intent only.
     assert(ops->scanoutBusy(ops->context,pa) && d.isSlotPinned(oldSlot) && !d.scanReturn.back(&A));
     if(c=="sleep")asleep=true;
@@ -999,7 +1155,10 @@ def main():
              'wakeCancel', 'wakePM', 'wakeBlack', 'wakeExhaust', 'pmBlocked', 'pmAtLatch',
              'slotPressure', 'cancelRestore', 'blankPressure', 'halfPresent', 'halfLinear', 'halfDefault',
              'halfReject', 'halfRoute', 'blockRows', 'blockPlane', 'rowControls',
-             'queueFull', 'presentRetry', 'solidRetry', 'routeRetry', 'presentExhaust', 'pmDuringWake', 'solidPm')
+             'queueFull', 'presentRetry', 'solidRetry', 'routeRetry', 'presentExhaust', 'pmDuringWake', 'solidPm',
+             'bgRejected', 'bgQueued', 'bgCancelled', 'bgAccepted', 'colorOnly', 'cursorPartial',
+             'lostSource', 'lostSourceQueued', 'mapRetry', 'mapMulti', 'mapExhaust',
+             'mapSecond', 'mapInvalid', 'queuedOrder', 'quickDrop')
     with tempfile.TemporaryDirectory(prefix='sheng-black-') as folder:
         src = Path(folder) / 'black.cpp'
         exe = src.with_suffix('.exe' if os.name == 'nt' else '')

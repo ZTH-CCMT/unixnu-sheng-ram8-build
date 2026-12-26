@@ -328,6 +328,8 @@ extern "C" bool native_dpu_retain_ubwc_companion(uint64_t anchor_pa,IOMemoryDesc
     uint32_t *out_total_bytes,uint32_t *out_pixel_offset,uint32_t *out_pixel_pitch,uint32_t *out_flag_pitch) __attribute__((weak_import));
 extern "C" bool native_dpu_query_ubwc_surface(uint64_t anchor_pa,uint32_t *out_total_bytes,
     uint32_t *out_pixel_offset,uint32_t *out_pixel_pitch,uint32_t *out_flag_pitch) __attribute__((weak_import));
+extern "C" bool native_dpu_ubwc_layout_matches(uint64_t anchor_pa,const void *comp_desc,
+    const native_dpu::UbwcInfo *layout) __attribute__((weak_import));
 extern "C" bool native_dpu_ubwc_companion_matches(uint64_t anchor_pa,const IOMemoryDescriptor *comp_desc,bool cur_active) __attribute__((weak_import));
 // 24A446 lacks these optional providers. A weak_import can still require an
 // arm64e kernel relocation. Keep the ordinary surface and backlight paths.
@@ -783,6 +785,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         MultiLayerLayerPlan layers[native_dpu::kMaxLayers];
         uint32_t activeMask;
         uint32_t background;
+        bool backgroundUpdated;
         bool blank;
         bool valid;
     };
@@ -820,6 +823,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         const OriginalLegacySwapRequest *wakeRetryRequest;
         const OriginalLegacySwapRequest *wantedBlack;
         bool pmOff;
+        bool confirmedBlack;
         LayerCurState curLayerState[native_dpu::kMaxLayers];
         LayerCurState nextLayerState[native_dpu::kMaxLayers];
         LayerCurState valLayerState[native_dpu::kMaxLayers];
@@ -915,7 +919,41 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         mlUnlock(st);
         return id;
     }
-    bool mlStoreValidatedPlan(const OriginalLegacySwapRequest *request,const ValidatedPlan &plan,bool &wake) {
+    // A partial swap owns only its explicit changes. The validation base
+    // includes earlier queued swaps, the execution base only confirmed ones.
+    static void mlResolvePlan(ValidatedPlan &plan,const LayerCurState *base,uint32_t background) {
+        if(!plan.backgroundUpdated)plan.background=background;
+        plan.activeMask=0u;
+        for(unsigned l=0;l<native_dpu::kMaxLayers;++l) {
+            auto &layer=plan.layers[l];
+            if(!layer.updated) {
+                const auto &cur=base[l];
+                layer.active=cur.active;
+                layer.format=cur.format;
+                layer.transfer=cur.transfer;
+                layer.stride=cur.stride;
+                layer.geom=cur.geom;
+                layer.video=cur.video;
+                layer.scaled=cur.active && cur.geom.scaled();
+                layer.surface=nullptr;
+            }
+            if(layer.active)plan.activeMask|=1u<<l;
+        }
+        plan.blank=!plan.activeMask;
+    }
+    void mlApplyPlanLocked(ValidatedPlan &plan) {
+        mlResolvePlan(plan,ml->valLayerState,ml->valBackground);
+        for(unsigned l=0;l<native_dpu::kMaxLayers;++l) {
+            const auto &p=plan.layers[l];
+            if(!p.updated)continue;
+            auto &dst=ml->valLayerState[l];
+            dst={};
+            if(p.active)dst={true,p.format,p.transfer,p.stride,p.geom,p.video,{}};
+        }
+        ml->valBackground=plan.background;
+        ml->wantedBlack=plan.blank && !(plan.background & 0x00ffffffu)?plan.request:nullptr;
+    }
+    bool mlStoreValidatedPlan(const OriginalLegacySwapRequest *request,ValidatedPlan &plan,bool &wake) {
         if(!ml || !request)return false;
         const uint64_t us=nowUs(),mt=mach_absolute_time();
         const IOInterruptState st=mlLock();
@@ -940,30 +978,15 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             }
             if(slot<0){mlUnlock(st);return false;}
         }
-        ValidatedPlan stored=plan;
-        stored.request=request;
-        stored.validatedAtUs=us;
-        stored.validatedAtMach=mt;
-        stored.traceReqId=0;
-        stored.valid=true;
-        ml->plans[slot]=stored;
-        for(unsigned l=0;l<native_dpu::kMaxLayers;++l) {
-            ml->valLayerState[l].active=plan.layers[l].active;
-            if(plan.layers[l].active) {
-                ml->valLayerState[l].format=plan.layers[l].format;
-                ml->valLayerState[l].transfer=plan.layers[l].transfer;
-                ml->valLayerState[l].stride=plan.layers[l].stride;
-                ml->valLayerState[l].geom=plan.layers[l].geom;
-                ml->valLayerState[l].video=plan.layers[l].video;
-            } else {
-                ml->valLayerState[l]={};
-            }
-        }
-        ml->valBackground=plan.background;
-        // A refused plan must not revoke a pending sleep or wake the panel.
-        const bool black=plan.blank && !(plan.background & 0x00ffffffu);
-        wake=!black && !ml->pmOff && (gPanelBlanked || ml->wantedBlack);
-        ml->wantedBlack=black?request:nullptr;
+        plan.request=request;
+        plan.validatedAtUs=us;
+        plan.validatedAtMach=mt;
+        plan.traceReqId=0;
+        plan.valid=true;
+        const bool wasDark=gPanelBlanked || ml->wantedBlack;
+        mlApplyPlanLocked(plan);
+        ml->plans[slot]=plan;
+        wake=!ml->wantedBlack && !ml->pmOff && wasDark;
         mlUnlock(st);
         return true;
     }
@@ -981,12 +1004,32 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         mlUnlock(st);
         return found;
     }
-    void mlSyncValidatedState() {
-        if(!ml)return;
+    // Only a discarded head invalidates the projection. Its family link
+    // has already been removed. Slot reuse need not follow submission order.
+    bool mlRebaseAfterDrop() {
         const IOInterruptState st=mlLock();
         for(unsigned l=0;l<native_dpu::kMaxLayers;++l)ml->valLayerState[l]=ml->curLayerState[l];
         ml->valBackground=ml->curBackground;
+        ml->wantedBlack=nullptr;
+        const auto *head=pendingSwapRequest();
+        const auto *r=head;
+        for(unsigned n=0;r && n<MultiLayerState::kPlanSlots;++n,r=queuedAfter(r)) {
+            for(auto &plan:ml->plans) {
+                if(!plan.valid || plan.request!=r)continue;
+                mlApplyPlanLocked(plan);
+                break;
+            }
+        }
+        // An early wake can supersede a real black latch, then fail before
+        // any new scan. Retract it only for an empty queue and known scanout.
+        const bool dark=!head && ml->confirmedBlack && !ml->cancelledMask &&
+                        !ml->retiring && !ml->pmOff;
+        if(dark) {
+            gPanelBlanked=true;
+            __atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);
+        }
         mlUnlock(st);
+        return dark;
     }
     bool mlIsQueuedSwap(const OriginalLegacySwapRequest *r) const {
         if(!r)return false;
@@ -1680,7 +1723,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     // The slot that holds this surface, mapping it into a free allowed slot (never one shown/pending/staged/pinned) the first time.
     // -1 transient, -2 hard UBWC rejection, -3 cancelled mappings block progress.
-    int directSlot(OSObject *surface,IOMemoryDescriptor *memory,uint32_t reqW=0,uint32_t reqH=0,bool isVideo=false) {
+    int directSlot(OSObject *surface,IOMemoryDescriptor *memory,uint32_t reqW=0,uint32_t reqH=0,bool isVideo=false,
+                   bool *mapFailed=nullptr) {
+        if(mapFailed)*mapFailed=false;
         ++directClock;
         DirectSlot *pool=mlSlotPool();
         const unsigned maxSlots=mlSlotCount();
@@ -1696,10 +1741,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                 if(isVideo) {
                     stale=pool[k].ubwc.active;
                 } else {
-                    stale=(&native_dpu_ubwc_companion_matches &&
-                           !native_dpu_ubwc_companion_matches(pool[k].anchorPhysical,
-                                                              pool[k].compMemory,
-                                                              pool[k].ubwc.active));
+                    const auto &cached=pool[k];
+                    if(&native_dpu_ubwc_layout_matches) {
+                        stale=!native_dpu_ubwc_layout_matches(cached.anchorPhysical,cached.compMemory,&cached.ubwc);
+                    } else {
+                        // A descriptor-only backend cannot prove compressed offsets still match.
+                        stale=cached.ubwc.active || (&native_dpu_ubwc_companion_matches &&
+                              !native_dpu_ubwc_companion_matches(cached.anchorPhysical,cached.compMemory,false));
+                    }
                     if(!stale && pool[k].ubwc.active && !validUbwcCoverage(pool[k].ubwc,covW,covH))stale=true;
                 }
                 if(!stale){pool[k].used=directClock;return int(k);}
@@ -1770,6 +1819,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
         if(!iova) {
+            if(mapFailed)*mapFailed=ok && count && !ubwc.active;
             if(compMem){compMem->complete();compMem->release();}
             else memory->complete();
             native_legacy_direct[2]=native_legacy_direct[2]+1;
@@ -2518,6 +2568,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             const IOInterruptState st=mlLock();
             const bool blank=blackLatch && request && ml->wantedBlack==request;
             const bool visible=!blackLatch && gPanelBlanked;
+            ml->confirmedBlack=blackLatch;
             if(blank) {
                 ml->wantedBlack=nullptr;
                 gPanelBlanked=true;
@@ -2591,6 +2642,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                 ml->curLayerState[l]={};
             }
             ml->curBackground=0u;
+            ml->confirmedBlack=false;
             ml->reservedSlotMask=0u;
             ml->haveFrameCounter=false;
             ml->pendingStartCounter=0u;
@@ -2760,6 +2812,7 @@ public:
                     d->ml->valLayerState[l]={};
                 }
                 d->ml->curBackground=d->ml->nextBackground=d->ml->valBackground=0u;
+                d->ml->confirmedBlack=false;
             } else if(!board && d->directOn) {
                 for(unsigned k=0;k<kDirectSlots;++k) {
                     if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(k,0u);
@@ -3094,23 +3147,7 @@ public:
         if(!ml || !request)return false;
         ValidatedPlan plan={};
         if(!mlCopyValidatedPlan(request,&plan)){removeValidated(request);return true;}
-        // Resolve non-updated layers against currently latched layer state (handles cancelled speculative predecessors).
-        plan.activeMask=0u;
-        for(unsigned l=0;l<native_dpu::kMaxLayers;++l) {
-            if(!plan.layers[l].updated) {
-                const LayerCurState &cur=ml->curLayerState[l];
-                plan.layers[l].active=cur.active;
-                plan.layers[l].format=cur.format;
-                plan.layers[l].transfer=cur.transfer;
-                plan.layers[l].stride=cur.stride;
-                plan.layers[l].geom=cur.geom;
-                plan.layers[l].video=cur.video;
-                plan.layers[l].scaled=cur.active && cur.geom.scaled();
-                plan.layers[l].surface=nullptr;
-            }
-            if(plan.layers[l].active)plan.activeMask|=(1u<<l);
-        }
-        plan.blank=(plan.activeMask==0u);
+        mlResolvePlan(plan,ml->curLayerState,ml->curBackground);
         if(plan.blank) {
             // Black is a zero-layer hardware commit too. A store into the boot
             // framebuffer does not prove that the old scanout has stopped.
@@ -3163,6 +3200,7 @@ public:
         native_dpu::LayerDesc descs[native_dpu::kMaxLayers]={};
         bool ok=true;
         bool hardUbwcReject=false;
+        bool mapFailed=false;
         ml->allocatingSlotMask=0u;
         for(unsigned l=0;l<native_dpu::kMaxLayers && ok;++l) {
             if(!plan.layers[l].active)continue;
@@ -3183,12 +3221,12 @@ public:
             const auto &g=plan.layers[l].geom;
             const bool isVid=plan.layers[l].video.enabled();
             noteSurface(surf,mem);
-            int s=directSlot(surf,mem,g.sx+g.sw,g.sy+g.sh,isVid);
+            int s=directSlot(surf,mem,g.sx+g.sw,g.sy+g.sh,isVid,&mapFailed);
             // Retry a transient single-layer failure once, in the same
             // slot pool and with the same coverage and layout checks.
-            if(s==-1 && plan.activeMask==1u && !isVid &&
+            if(mapFailed && plan.activeMask==1u && !isVid &&
                nativeScanoutFormat(plan.layers[l].format,plan.layers[l].planes))
-                s=directSlot(surf,mem,g.sx+g.sw,g.sy+g.sh,isVid);
+                s=directSlot(surf,mem,g.sx+g.sw,g.sy+g.sh,isVid,&mapFailed);
             if(s==-3) {
                 ml->allocatingSlotMask=0u;
                 mlReleaseReservations();
@@ -3247,8 +3285,8 @@ public:
                                   !ml->curLayerState[2].active && !ml->curLayerState[3].active &&
                                   !descs[0].video.enabled() && !descs[1].video.enabled() &&
                                   descs[0].active && slots[0]>=0 && slots[0]==ml->shownSlots[0] &&
-                                  (descs[1].active ? (ml->shownSlots[1]>=0 && slots[1]==ml->shownSlots[1])
-                                                   : ml->shownSlots[1]<0);
+                                   plan.background==ml->curBackground && plan.layers[1].updated &&
+                                   descs[1].active && ml->shownSlots[1]>=0 && slots[1]==ml->shownSlots[1];
             ScanoutAccess access;
             if((&sheng_display_standby_wait_awake && !sheng_display_standby_wait_awake()) ||
                !access.begin()) {
@@ -3265,13 +3303,8 @@ public:
                 mlReleaseReservations();
                 directBoot=false;
                 if(cursorOnly) {
-                    if(descs[1].active) {
-                        ml->curLayerState[1]={true,descs[1].format,descs[1].transfer,descs[1].stride,
-                                              descs[1].geom,descs[1].video,descs[1].ubwc};
-                    } else {
-                        ml->curLayerState[1]={};
-                    }
-                    ml->curBackground=plan.background;
+                    ml->curLayerState[1]={true,descs[1].format,descs[1].transfer,descs[1].stride,
+                                          descs[1].geom,descs[1].video,descs[1].ubwc};
                     native_legacy_swap_stage(1);
                     native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
                     stat(9);note(4,slots[0],request);noteFlipDelay(request);
@@ -3317,6 +3350,9 @@ public:
         }
         // A remap can fail on a retry while the old fence watch is armed.
         (void)gpuWroteLayers(request,nullptr,0u,&pendingE1);
+        // This may be the only bright frame. Retry only a backend mapping
+        // refusal with valid physical pages, never a malformed or UBWC buffer.
+        if(mapFailed && gPanelBlanked && deferVisibleSwap(request))return true;
         native_legacy_transfer_observed(hardUbwcReject?kIOReturnBadArgument:(ok?kIOReturnNotReady:kIOReturnNoMemory),request,0);
         transferred=true;
         finishTransfer(request,true,0);
@@ -3647,6 +3683,12 @@ public:
     bool retireSwap(const OriginalLegacySwapRequest *request,bool force,uint64_t confirmedTime=0) {
         if(!retirementEnabled(force))return false;
         if(!activateOnlyPendingSwap(request))return false;
+        // Cursor notifications have a timestamp and early GPU handoff has
+        // a scan sequence. Neither represents a dropped multi-layer offer.
+        if(ml && !confirmedTime && !seqOf(request) && mlRebaseAfterDrop()) {
+            native_legacy_panel_confirmed(false);
+            if(&sheng_display_standby_notify)sheng_display_standby_notify(true);
+        }
         scanReturnRetired(request);
         stat(11);note(6,-1,request);
         removeValidated(request);
@@ -3882,15 +3924,8 @@ public:
                 reason=3;
                 bool options=true;for(unsigned offset=kRequestOptions;offset<=kRequestOptions+8;offset+=4)options=options && word(offset)==0;
                 if(width && height && options && word(kRequestDims)==width && word(kRequestDims+4)==height) {
-                    LayerCurState prevState[native_dpu::kMaxLayers]={};
-                    uint32_t prevBg=0u;
-                    {
-                        const IOInterruptState st=mlLock();
-                        for(unsigned l=0;l<native_dpu::kMaxLayers;++l)prevState[l]=ml->valLayerState[l];
-                        prevBg=ml->valBackground;
-                        mlUnlock(st);
-                    }
-                    plan.background=(updated & 0x80000000u)?background:prevBg;
+                    plan.backgroundUpdated=(updated & 0x80000000u)!=0;
+                    plan.background=background;
                     bool layersOk=true;
                     for(unsigned l=0;l<native_dpu::kMaxLayers && layersOk;++l) {
                         const bool upd=((updated>>l)&1u)!=0u;
@@ -3899,18 +3934,7 @@ public:
                             plan.layers[l].active=false;
                             continue;
                         }
-                        if(!upd) {
-                            plan.layers[l].active=prevState[l].active;
-                            plan.layers[l].updated=false;
-                            plan.layers[l].format=prevState[l].format;
-                            plan.layers[l].transfer=prevState[l].transfer;
-                            plan.layers[l].stride=prevState[l].stride;
-                            plan.layers[l].geom=prevState[l].geom;
-                            plan.layers[l].video=prevState[l].video;
-                            plan.layers[l].scaled=prevState[l].active && prevState[l].geom.scaled();
-                            if(plan.layers[l].active)plan.activeMask|=(1u<<l);
-                            continue;
-                        }
+                        if(!upd)continue;
                         plan.layers[l].updated=true;
                         OSObject *surf=surfaces[l];
                         if(!surf) {
@@ -3956,7 +3980,6 @@ public:
                             plan.layers[l].geom=geom;
                             plan.layers[l].video=vid;
                             plan.layers[l].scaled=geom.scaled();
-                            plan.activeMask|=(1u<<l);
                         } else {
                             const bool fmtOk=nativeDirectRgbFormat(format,planes,ml->tenBitEnabled,ml->fp16Enabled);
                             const uint32_t bpp=nativeHalf(format,planes)?8u:4u;
@@ -3979,12 +4002,13 @@ public:
                             plan.layers[l].geom=geom;
                             plan.layers[l].video={};
                             plan.layers[l].scaled=geom.scaled();
-                            plan.activeMask|=(1u<<l);
                             if(l==0)countFormat(nativeHalf(format,planes)?2:format==0x26424741?1:0);
                         }
                     }
                     if(layersOk) {
-                        plan.blank=(plan.activeMask==0u);
+                        const IOInterruptState st=mlLock();
+                        mlResolvePlan(plan,ml->valLayerState,ml->valBackground);
+                        mlUnlock(st);
                         if(plan.blank) {
                             // The backlight observer treats reason 5 as power
                             // off. A non-black solid fill is a visible swap.
@@ -4024,6 +4048,7 @@ public:
             return false;
         }
         if(accepted) {
+            reason=plan.blank && !(plan.background & 0x00ffffffu)?5u:0u;
 #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
             handOffConsole();
 #endif
