@@ -197,6 +197,12 @@
       "path": "scripts/build-adreno740-kits.py",
       "sha256": "96d70726396a0308da0e6011f959ffdceea32456ee39ceef13c1a5431b4609fa",
       "before_sha256": "47e4e4b481d7c206bf20b914744f726619454580443272fd5d8089d73bf121a8"
+    },
+    "device/drivers/QcomDwc3/QcomDwc3.cpp": {
+      "repository": "device/drivers/QcomDwc3",
+      "path": "QcomDwc3.cpp",
+      "sha256": "d1d8b61d29753054bf13c9b4aa239ebb1a9095d7060f574a86ff31e1a94fab6d",
+      "before_sha256": "90a4069ebc2390f89a0ec90d90e04e4a3c84ffb9eaa7906bf372028b07bdbd45"
     }
   }
 }
