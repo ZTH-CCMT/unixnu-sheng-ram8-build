@@ -370,11 +370,12 @@ extern "C" {volatile uint64_t native_legacy_center_half[2];}
 extern "C" {volatile uint64_t native_legacy_c2_stats[8];}
 extern "C" {volatile uint64_t (*native_legacy_ring)[2]=nullptr;volatile uint32_t native_legacy_ring_cap=0;volatile uint32_t native_legacy_ring_count;volatile uint64_t native_legacy_snap[64][2];volatile uint32_t native_legacy_snap_count;volatile uint32_t native_legacy_swapstat[16];}
 // What the compositor presents and where each frame goes: swaps accepted with [0] plain 'BGRA', [1] one-plane compressed '&BGA', [2] half-float
-// 'RGhA'; [3] swaps refused for the surface's format and [4] that format (the last one); frames [5] the display pipes fetch themselves (8-bit
-// only), handed to the GPU client as [6] 8-bit and [7] half float, converted by the CPU as [8] 8-bit and [9] half float. A render server
-// that takes the device for a virtual machine draws half float (QuartzCore's IOMFBDisplay::framebuffer_pixel_format), which the display pipes
-// cannot fetch: every such frame costs one more full-screen pass.
+// 'RGhA'; [3] swaps refused for the surface's format and [4] that format (the last one); [5] direct submissions (including hardware
+// FP16 on capable boards), [6/7] GPU offers in 8-bit/half, [8/9] completed CPU copies in 8-bit/half.
 extern "C" {volatile uint32_t native_legacy_formats[10];}
+// Backlight readiness needs a visible completion, not submissions plus
+// latches. Exclude confirmed black fills, cancellations and failed copies.
+extern "C" {volatile uint32_t native_legacy_visible_frames;}
 static inline void countFormat(unsigned index) {native_legacy_formats[index]=native_legacy_formats[index]+1;}
 extern "C" uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
 extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
@@ -2593,6 +2594,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             shownSlot=pendingSlot;pendingSlot=-1;
         }
         if(ops && ops->scanoutReleased)ops->scanoutReleased(ops->context);
+        if(!blackLatch)__atomic_fetch_add(&native_legacy_visible_frames,1u,__ATOMIC_RELEASE);
         stat(10);note(5,shownSlot,latchRequest);
         const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
         // Notify only after both gates, before retirement can reenter the queue.
@@ -3626,6 +3628,7 @@ public:
             directToBoot();
             noteScanTaken(request,&scanBlank);
             transferred=true;
+            __atomic_fetch_add(&native_legacy_visible_frames,1u,__ATOMIC_RELEASE);
             confirmLegacyVisible();
             native_legacy_direct[7]=native_legacy_direct[7]+1;
             native_legacy_transfer_observed(kIOReturnSuccess,request,length);
@@ -3713,6 +3716,7 @@ public:
         // an accepted GPU offer, or returning a dropped frame is not a copy.
         if(status==0) {
             native_legacy_direct[7]=native_legacy_direct[7]+1;
+            __atomic_fetch_add(&native_legacy_visible_frames,1u,__ATOMIC_RELEASE);
             confirmLegacyVisible();
         }
         if(gpuRetired) {

@@ -75,7 +75,7 @@
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
-      "sha256": "cb994e6735df03b7f0a5b2c90ee2bcf8e4371818cdda0c67165998bd94c5d101",
+      "sha256": "8079981d11048e869972a6b708cb0ef88684767165843a29602749febdf67763",
       "before_sha256": "95e1773873604046f6bcc67a495f790e0ba4c74458f58d3918c73f71fce32fc3"
     },
     "device/drivers/ShengHidInput/test_touch_timer.py": {
@@ -221,6 +221,12 @@
       "path": "package/ButtonProbe.cpp",
       "sha256": "1a6f438eb1172f21ceb5062494e2ad5b12e908c4d3e84fe826783343154a57dc",
       "before_sha256": "a99c153b38a26432f90b0e8d944f13a308c74aab48a13a48b50fc90f71fc43b3"
+    },
+    "device/package/AppleARMBacklight.cpp": {
+      "repository": "device",
+      "path": "package/AppleARMBacklight.cpp",
+      "sha256": "e58e83a94ca51570c1d383185c563d869783848324eaf6f1996e2367845b1054",
+      "before_sha256": "3855948bd198e9dad3fe844dd1a7f54a4c5e0dfe0b9a1e5a072d47614fce656a"
     }
   }
 }

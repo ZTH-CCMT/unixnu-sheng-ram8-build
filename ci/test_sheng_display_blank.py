@@ -101,6 +101,7 @@ void sheng_display_standby_notify(bool on) { if(on)++standby;else ++wakeCount; }
     helpers = helpers.replace(extract(helpers, 'static void native_legacy_swap_validation_observed(', '\n'), """
 #include "LidClamshell.h"
 static lid_display_state lastDisplay=LidDisplaySame;
+static volatile uint32_t native_legacy_visible_frames;
 static unsigned backlightOff=0,backlightOn=0;
 static void (*sheng_backlight_display)(bool)=[](bool on) {
     if(on)++backlightOn;else ++backlightOff;
@@ -387,6 +388,7 @@ CASE = r"""
         const unsigned frames=continuous?120:8;
         const auto fast=gDpu9.fastFlips;
         const auto direct=native_legacy_direct[0];
+        const auto visibleBefore=native_legacy_visible_frames;
         IOMemoryDescriptor C(0x960000000ull,pitch*2032u);
         FakeSurface alternate(&C,3048,2032,pitch,pitch*2032u,0x52476841U,0);
         static unsigned attempts=0;
@@ -418,6 +420,7 @@ CASE = r"""
             }
         }
         assert(native_legacy_formats[2]==frames);
+        assert(native_legacy_visible_frames==visibleBefore+(continuous?frames:0u));
         if(continuous) {
             assert(native_legacy_direct[0]==direct+frames && gDpu9.fastFlips==fast+frames-1);
             if(halfQueries!=1u) {
@@ -1221,7 +1224,9 @@ CASE = r"""
     ++mock.mdp[0x350ac];
     gNowUs+=8000;
     assert(gReleaseEvents==eventBase && !standby);
+    const auto shown=native_legacy_visible_frames;
     d.latchTick(); show("advanced");
+    assert(native_legacy_visible_frames==shown);
     // The real backend publishes a single wake when the old scanout is
     // released. The frontend must not notify again for this same event.
     assert(gReleaseEvents==eventBase+1u);

@@ -61,7 +61,9 @@ FAULTS = r"""
             default: gC.gpuReady=false; break;
         }
         const auto copied=native_legacy_direct[7];
+        const auto visible=native_legacy_visible_frames;
         x.kickOnce();
+        assert(native_legacy_visible_frames==visible);
         bool ok = !x.flipCalls && !fault.takes && !fault.blanks && !native_legacy_panel_off &&
                   !gPanelBlanked && !x.latchRequest && copied==native_legacy_direct[7] &&
                   dst[0]==0xcc && !gC.lastTransferBytes && !fault.presentTime;
@@ -97,6 +99,7 @@ FAULTS = r"""
             assert(gC.finishCalls==1 && !x.transferred && !x.validatedCount() &&
                    fault.takes==1 && fault.presentTime && dst[0]==0x22);
         }
+        assert(native_legacy_visible_frames==visible+1u);
     }
     if(errors)return 2;
     // Verify that cancellation/validation does not switch off input, and
@@ -207,6 +210,7 @@ struct IOMemoryDescriptor : OSObject {'''),
     void disarmFenceWatch() {}'''),
         ('++gC.gpuOfferCalls; return false;', '++gC.gpuOfferCalls; return fault.offer;'),
         ('static uint64_t native_legacy_early_retires;', '''
+static volatile uint32_t native_legacy_visible_frames;
 static uint64_t native_legacy_early_retires, native_legacy_early_failures;
 static uint32_t native_legacy_e1_stats[14];
 static void native_adreno_disarm_display_watch() {}
