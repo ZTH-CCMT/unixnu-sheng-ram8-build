@@ -1233,7 +1233,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     uint32_t desiredDirectLayers(const NativeDpuBackendOps **outOps=nullptr) const {
         if(outOps)*outOps=nullptr;
         unsigned mode=2;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
-        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return 1u;
+        if(mode<2 || !directBankReady() || !primary)return 1u;
         const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
         if(!ops || !(ops->capabilities & native_dpu::kCapMultiLayer))return 1u;
         unsigned dpuLayers=0;
@@ -1243,6 +1243,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(dpuLayers<1u)dpuLayers=1u;
         if(outOps)*outOps=ops;
         return dpuLayers;
+    }
+    static bool directBankReady() {
+        if(!&native_ufs_dpu_map || !&native_ufs_dpu_state)return false;
+        const uint32_t state=native_ufs_dpu_state;
+        // ShengUfs publishes bit 31 plus the 8-bit S2CR bank index.
+        // Its 0xdead0001..5 failure codes also have bit 31 set.
+        if(&sheng_display_standby_can_scanout)return (state & 0xffffff00u)==0x80000000u;
+        return (state>>31)!=0u;
     }
     void publishInitialLayerProperties() {
         const NativeDpuBackendOps *ops=nullptr;
@@ -1265,7 +1273,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     void startDirect() {
         unsigned mode=2;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
-        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {
+        if(mode<2 || !directBankReady() || !primary) {
             publishOneLayer();removeProperty("IOMFBDisableFlip");return;
         }
         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);

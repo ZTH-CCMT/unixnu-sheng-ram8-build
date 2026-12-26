@@ -270,7 +270,45 @@ static void check(bool sheng,int layers,Failure fault,Path path,unsigned n=1) {
     gDirectDisplay=nullptr;
 }
 
+static bool checkBank(bool sheng, uint32_t state, bool ready) {
+    t={}; t.sheng=sheng; t.layers=-1;
+    native_ufs_dpu_state=state;
+    NativeDpuBackendOps ops{};
+    ops.abiVersion=native_dpu::kBackendAbiVersionV2;
+    ops.structSize=sizeof ops;
+    ops.capabilities=native_dpu::kCapDefaultMultiLayer | native_dpu::kCapMultiLayer;
+    ops.defaultMaxLayers=4;
+    ops.internalSlotMask=native_dpu::kDefaultSlotMaskMultiDpSafe;
+    ops.start=start; ops.stop=stop; ops.pollLatched=poll;
+    gDpuBackendOps=&ops;
+    NativeLegacyDisplay d{};
+    const NativeDpuBackendOps *chosen=&ops;
+    const unsigned layers=d.desiredDirectLayers(&chosen);
+    d.startDirect();
+    const bool advertised=layers==(ready ? 4u : 1u) && chosen==(ready ? &ops : nullptr);
+    const bool started=ready
+        ? d.directOn && d.backendActive && d.ml && d.published==4 && t.starts==1
+        : !d.directOn && !d.backendActive && !d.ml && d.published==1 && !d.disableFlip &&
+          !t.timerAttempts && !t.claimAttempts && !t.starts && !t.pageBytes && !d.mdpMap;
+    if(!advertised || !started)
+        std::fprintf(stderr,"FAIL sheng=%d state=%08x expected=%d layers=%u starts=%d timers=%d\n",
+                     int(sheng),state,int(ready),layers,t.starts,t.timerAttempts);
+    if(d.directOn)d.dispose();
+    assert(!t.claimed && !t.devices && !t.maps && !t.attached && !t.timers && !t.pages && !t.states && !t.locks);
+    gDirectDisplay=nullptr; gDpuBackendOps=nullptr;
+    return advertised && started;
+}
+
 int main() {
+    unsigned bad=0;
+    for(unsigned i=1;i<=5;++i)bad+=!checkBank(true,0xdead0000u | i,false);
+    for(uint32_t state : {0u,3u,0x80000100u,0xffffffffu})bad+=!checkBank(true,state,false);
+    for(uint32_t state : {0x80000000u,0x80000003u,0x800000feu})bad+=!checkBank(true,state,true);
+    bad+=!checkBank(false,0u,false);
+    bad+=!checkBank(false,0x80000103u,true); // other boards retain the high-bit contract
+    native_ufs_dpu_state=0x80000000u;
+    if(bad)return 1;
+    std::puts("PASS bank state: desiredDirectLayers and startDirect, 12 sheng and 2 legacy cases");
     check(true,-1,Ok,Managed,4);
     check(true,1,Ok,Managed);
     check(true,0,Ok,Managed);
@@ -300,9 +338,11 @@ def main():
     args = parser.parse_args()
     gop = args.top.resolve() / 'UniXNU/drivers/GopFramebuffer'
     source = (gop / 'NativeLegacyDisplay.cpp').read_text(encoding='utf8')
+    first = source.index('    uint32_t desiredDirectLayers(')
+    policy = source[first:source.index('    void publishInitialLayerProperties()', first)]
     begin = source.index('    void startDirect() {')
     end = source.index('\n    }', begin) + len('\n    }')
-    method = source[begin:end]
+    method = policy + source[begin:end]
     if 'directOn=true;' not in method:
         raise RuntimeError('incomplete startDirect fixture')
     begin = source.index('    struct ScanoutAccess {')

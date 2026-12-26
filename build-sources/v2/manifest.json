@@ -75,7 +75,7 @@
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
-      "sha256": "884aeddf88a771c0b438d0455bf3502513e74a2d049926d24cf4b0dd340ccacd",
+      "sha256": "c72ea5e17aa9376d42bf5d7d3f086c81a10c813b73e5352d53fffeb60eb4ad11",
       "before_sha256": "95e1773873604046f6bcc67a495f790e0ba4c74458f58d3918c73f71fce32fc3"
     },
     "device/drivers/ShengHidInput/test_touch_timer.py": {
