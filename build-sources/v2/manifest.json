@@ -201,7 +201,7 @@
     "device/drivers/QcomDwc3/QcomDwc3.cpp": {
       "repository": "device/drivers/QcomDwc3",
       "path": "QcomDwc3.cpp",
-      "sha256": "4dc969f475e2013bf5c1bb070c0e784bf013df1a2413f42fadbede43dd8a8187",
+      "sha256": "048dda7c26d1fd2923fe83cf15c8f8bb1e0c11b6e779613ec1e6167c35f9d13f",
       "before_sha256": "90a4069ebc2390f89a0ec90d90e04e4a3c84ffb9eaa7906bf372028b07bdbd45"
     },
     "UniXNU/drivers/Adreno740/NativeAdrenoABI.h": {

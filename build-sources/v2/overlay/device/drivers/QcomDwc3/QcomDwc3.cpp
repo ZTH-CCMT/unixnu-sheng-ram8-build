@@ -12,6 +12,7 @@
 #include "QcomRpmh.h"
 #include "AppsSmmuLock.h"
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <stdarg.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
@@ -625,26 +626,77 @@ bool smmuIdentity() {
 // A controller's provider: a register window and the core interrupt, in the IOService terms IOFilterInterruptEventSource uses. Device and
 // host have a nub each and share the one line: it goes to the nub of the role the core is in.
 class QcomDwc3Nub;
-static QcomDwc3Nub *volatile gActiveNub;
-static bool gLineAttached;
+static QcomDwc3Nub *gActiveNub;
+static bool gLineAttached, gLineInstalling;
+static uint32_t gUsbMaskedEntries;
+static IOSimpleLock *gUsbIrqLock;
+struct UsbIrqGuard {
+    IOInterruptState state;
+    UsbIrqGuard() : state(IOSimpleLockLockDisableInterrupt(gUsbIrqLock)) {}
+    ~UsbIrqGuard() { IOSimpleLockUnlockEnableInterrupt(gUsbIrqLock, state); }
+    UsbIrqGuard(const UsbIrqGuard &) = delete;
+    UsbIrqGuard &operator=(const UsbIrqGuard &) = delete;
+};
 class QcomDwc3Nub : public IOService {
     OSDeclareDefaultStructors(QcomDwc3Nub)
     IOInterruptAction action = nullptr;
     OSObject *target = nullptr;
     void *refcon = nullptr;
-    bool enabled = false;
-    static void primary(void *) {
-        QcomDwc3Nub *self = gActiveNub;
-        native_usb_stats[11] = native_usb_stats[11] + 1;
-        if (self && self->action) self->action(self->target, self->refcon, self, 0);
+    bool enabled = false, retiring = false;
+    unsigned inFlight = 0;
+    // Called with no IRQ lock held. An interrupt handler may itself mask its
+    // level source. Only a thread can wait for a captured callback to return.
+    void drain() {
+        while (__atomic_load_n(&inFlight, __ATOMIC_ACQUIRE)) IODelay(1);
     }
-    void unmask() {if (gActiveNub == this) armcpu_spi_mask(kIrq, !enabled);}
+    static void primary(void *) {
+        QcomDwc3Nub *self;
+        IOInterruptAction callback;
+        OSObject *owner;
+        void *context;
+        {
+            UsbIrqGuard guard;
+            self = gActiveNub;
+            native_usb_stats[11] = native_usb_stats[11] + 1;
+            // armcpu_spi_attach enables the GIC line before returning.
+            if (!self || !self->enabled || !self->action) {
+                ++gUsbMaskedEntries;
+                armcpu_spi_mask(kIrq, true);
+                return;
+            }
+            callback = self->action; owner = self->target; context = self->refcon;
+            __atomic_add_fetch(&self->inFlight, 1u, __ATOMIC_RELAXED);
+        }
+        callback(owner, context, self, 0);
+        __atomic_sub_fetch(&self->inFlight, 1u, __ATOMIC_RELEASE);
+    }
+    void updateLineLocked() {
+        if (gActiveNub == this && gLineAttached) armcpu_spi_mask(kIrq, !enabled || !action);
+    }
 public:
+    void reportStartup(bool started) {
+        uint32_t seen, masked;
+        bool armed;
+        {
+            UsbIrqGuard guard;
+            seen = native_usb_stats[11];
+            masked = gUsbMaskedEntries;
+            armed = gActiveNub == this && enabled && action;
+        }
+        IOLog("qcom-dwc3: start=%u armed=%u irq=%u delivered=%u masked=%u\n",
+              started ? 1u : 0u, armed ? 1u : 0u, seen, seen - masked, masked);
+    }
     static void route(QcomDwc3Nub *nub) {
-        armcpu_spi_mask(kIrq, true);
-        gActiveNub = nub;
-        __asm__ volatile("dmb ish" ::: "memory");
-        if (nub) nub->unmask();
+        // Only initial publish and then the role worker own the two nubs.
+        QcomDwc3Nub *old;
+        {
+            UsbIrqGuard guard;
+            old = gActiveNub;
+            if (gLineAttached) armcpu_spi_mask(kIrq, true);
+            gActiveNub = nub;
+            if (nub) nub->updateLineLocked();
+        }
+        if (old && old != nub) old->drain();
     }
     IOReturn getInterruptType(int source, int *type) override {
         if (source != 0 || !type) return kIOReturnNoInterrupt;
@@ -653,33 +705,59 @@ public:
     }
     IOReturn registerInterrupt(int source, OSObject *owner, IOInterruptAction handler, void *context) override {
         if (source != 0 || !handler) return kIOReturnNoInterrupt;
-        if (action) return kIOReturnNoResources;
-        target = owner; refcon = context; action = handler; enabled = false;
-        __asm__ volatile("dmb ish" ::: "memory");
-        if (!gLineAttached) {
-            if (armcpu_spi_attach(kIrq, false, primary, nullptr, nullptr, nullptr) != kIOReturnSuccess) {action = nullptr; return kIOReturnNoResources;}
-            gLineAttached = true;
+        {
+            UsbIrqGuard guard;
+            if (action || retiring || gLineInstalling) return kIOReturnNoResources;
+            if (gLineAttached) {
+                target = owner; refcon = context; action = handler; enabled = false;
+                updateLineLocked();
+                return kIOReturnSuccess;
+            }
+            gLineInstalling = true;
         }
-        unmask();
+        // Installation takes the ArmCpu registration mutex and can raise an
+        // interrupt synchronously. Neither path may run under gUsbIrqLock.
+        const int rc = armcpu_spi_attach(kIrq, false, primary, nullptr, nullptr, nullptr);
+        UsbIrqGuard guard;
+        gLineInstalling = false;
+        if (rc != kIOReturnSuccess) return kIOReturnNoResources;
+        gLineAttached = true;
+        armcpu_spi_mask(kIrq, true);
+        target = owner; refcon = context; action = handler; enabled = false;
         return kIOReturnSuccess;
     }
     IOReturn unregisterInterrupt(int source) override {
         if (source != 0) return kIOReturnNoInterrupt;
-        enabled = false;
-        unmask();
+        if (getPlatform()->atInterruptLevel()) return kIOReturnBusy;
+        {
+            UsbIrqGuard guard;
+            if (retiring || gLineInstalling) return kIOReturnBusy;
+            retiring = true;
+            enabled = false;
+            updateLineLocked();
+        }
+        drain();
+        UsbIrqGuard guard;
         action = nullptr; target = nullptr; refcon = nullptr;
+        retiring = false;
         return kIOReturnSuccess;
     }
     IOReturn enableInterrupt(int source) override {
         if (source != 0) return kIOReturnNoInterrupt;
+        UsbIrqGuard guard;
+        if (!action || retiring) return kIOReturnNotReady;
         enabled = true;
-        unmask();
+        updateLineLocked();
         return kIOReturnSuccess;
     }
     IOReturn disableInterrupt(int source) override {
         if (source != 0) return kIOReturnNoInterrupt;
-        enabled = false;
-        unmask();
+        {
+            UsbIrqGuard guard;
+            enabled = false;
+            updateLineLocked();
+        }
+        if (!getPlatform()->atInterruptLevel()) drain();
         return kIOReturnSuccess;
     }
 };
@@ -1986,7 +2064,8 @@ extern "C" void qcom_dwc3_publish(void) {
     do {
         if (!mapRegion(gGlobals, kAppleWindow, 0x2000) || !mapRegion(gXhciRegs, kCore, 0x8000)) {stage(-17); break;}
         gRoleLock = IOLockAlloc();
-        if (!gRoleLock) {stage(-17); break;}
+        gUsbIrqLock = IOSimpleLockAlloc();
+        if (!gRoleLock || !gUsbIrqLock) {stage(-17); break;}
         if (gUsbHostOnly) {
             // usb-host-only=1, for bring-up: the host role from boot, without the device controller.
             stage(10);
@@ -2023,13 +2102,14 @@ extern "C" void qcom_dwc3_publish(void) {
         QcomDwc3Xdci *controller = OSTypeAlloc(QcomDwc3Xdci);
         if (!controller || !controller->init()) {stage(-14); break;}
         if (!controller->attach(nub)) {stage(-15); break;}
+        QcomDwc3Nub::route(nub);
         const bool started = controller->start(nub);
         native_usb_stats[19] = started;
-        if (!started) {stage(-16); break;}
+        nub->reportStartup(started);
+        if (!started) {QcomDwc3Nub::route(nullptr); stage(-16); break;}
         stage(11);
         gController = controller;
         gDeviceNub = nub;
-        gActiveNub = nub;
         // The core stays in the device role until a role asks otherwise: the controller's reset set it.
         thread_t thread = nullptr;
         // usb-host=<seconds>: the host role that long after this point, whatever is on the cable, to bring the controller up with nothing
