@@ -300,7 +300,8 @@ struct Gate {
     bool latchRequest=true, backendActive=true, hasBackendLayout=false, gopHwVblank=false;
     int shownSlot=0,pendingSlot=1;
     unsigned completed=0;
-    uint32_t mdp[1]={3u}, shownStride=0;
+    volatile uint32_t *mdp=nullptr;
+    uint32_t shownStride=0;
     native_dpu::FetchLayout lastBackendLayout={};
     uint64_t latchStart=0;
     void armLatchTimer(bool){timer.setTimeoutUS(150);}

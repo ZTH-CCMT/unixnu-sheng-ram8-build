@@ -1366,23 +1366,28 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(mode<2 || !directBankReady() || !primary) {
             publishOneLayer();removeProperty("IOMFBDisableFlip");return;
         }
-        IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
-        mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
-        if(memory)memory->release();
+        // Sheng only presents and polls via the board backend. Requiring a
+        // second mapping for the unused raw VIG path can disable scanout for
+        // the entire session when this first, redundant allocation fails.
+        const bool requireBackend=(&sheng_display_standby_can_scanout!=nullptr);
+        if(!requireBackend) {
+            IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+            mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+            if(memory)memory->release();
+        }
         IOWorkLoop *loop=getWorkLoop();
         latchTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::latchFired):nullptr;
         fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;
         const bool addedFence=fenceTimer && loop && loop->addEventSource(fenceTimer)==kIOReturnSuccess;
         const bool addedLatch=addedFence && latchTimer && loop->addEventSource(latchTimer)==kIOReturnSuccess;
-        if(!mdpMap || !addedLatch) {
+        if((!requireBackend && (!mdpMap || !mdpMap->getVirtualAddress())) || !addedLatch) {
             if(addedLatch)loop->removeEventSource(latchTimer);
             if(addedFence)loop->removeEventSource(fenceTimer);
             OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
             publishOneLayer();removeProperty("IOMFBDisableFlip");return;
         }
-        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
+        mdp=mdpMap?reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()):nullptr;
         const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
-        const bool requireBackend=(&sheng_display_standby_can_scanout!=nullptr);
         const bool claimed=requireBackend && claimScanout(ops);
         if(ops && (!requireBackend || claimed)) {
             uint32_t w=0,h=0;getDisplayDimensions(&w,&h);
@@ -1591,7 +1596,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         // The fallback cannot program compressed pixels or bypass a sheng
         // backend which refused the flip while clocks were being gated.
-        if(ubwc.active || &sheng_display_standby_can_scanout)return;
+        if(ubwc.active || &sheng_display_standby_can_scanout || !mdp)return;
         for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=effStride&0xffff;}
         __asm__ volatile("dsb sy" ::: "memory");
         mdp[kCtlFlush/4]=0x3;
@@ -2407,6 +2412,13 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         // pollLatched() promotes armed scanout keys to shown. Defer it until
         // the frame gate is ready so retries cannot consume those keys twice.
         const bool useBackend=backendActive && ops && ops->pollLatched;
+        if(!useBackend && (!mdp || &sheng_display_standby_can_scanout)) {
+            // Only the owning backend can confirm this FLUSH. Keep the
+            // previous page pinned while it is detached or being replaced.
+            access.end();
+            latchTimer->setTimeoutUS(8000);
+            return;
+        }
         const uint32_t flush=useBackend?0u:mdp[kCtlFlush/4];
         bool pending=(flush&0x3)!=0;
         uint32_t fcNow=0u;

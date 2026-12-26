@@ -29,7 +29,7 @@ struct Trial {
     bool sheng;
     int layers;
     Failure fault;
-    int devices, maps, timers, attached, pages, states, locks;
+    int devices, maps, timers, attached, pages, states, locks, rawAttempts;
     int timerAttempts, addAttempts, starts, stops, claimAttempts, releases;
     int accessAttempts, ticketEnds;
     bool claimed, ticket;
@@ -81,6 +81,7 @@ struct IOMemoryMap {
 };
 struct IODeviceMemory {
     static IODeviceMemory *withRange(uint64_t, uint64_t) {
+        ++t.rawAttempts;
         if(t.fault==NoMemory)return nullptr;
         ++t.devices; return new IODeviceMemory;
     }
@@ -176,7 +177,7 @@ struct NativeLegacyDisplay {
     void clearStaged(){}
     static bool claimScanout(const NativeDpuBackendOps *ops) {
         assert(t.sheng && ops==gDpuBackendOps && !t.claimAttempts);
-        assert(t.maps==1 && t.timers==2 && t.attached==2 && !t.starts && !t.pages);
+        assert(!t.rawAttempts && !t.maps && t.timers==2 && t.attached==2 && !t.starts && !t.pages);
         ++t.claimAttempts;
         // An idle owner can be claimed even if no backend was registered.
         // The boot fallback must return that claim without calling stop().
@@ -250,8 +251,9 @@ static void check(bool sheng,int layers,Failure fault,Path path,unsigned n=1) {
         assert(!d.latchTimer && !d.fenceTimer);
         if(fault==NoState || fault==NoLock || fault==NoPages || fault==StartFailed)assert(t.starts==1);
     } else {
-        assert(d.directOn && gDirectDisplay==&d && d.directPages && d.mdpMap && d.mdp);
-        assert(t.maps==1 && t.pages==1 && t.attached==2 && t.timers==2);
+        assert(d.directOn && gDirectDisplay==&d && d.directPages);
+        assert(bool(d.mdpMap)==!sheng && bool(d.mdp)==!sheng && t.rawAttempts==!sheng);
+        assert(t.maps==!sheng && t.pages==1 && t.attached==2 && t.timers==2);
         assert(d.backendActive==(fault!=StartFailed && fault!=NoBackend && fault!=NoStart));
         if(path==Managed) {
             assert(d.ml && d.ml->planLock && d.ml->maxLayers==n && d.backendActive);
@@ -300,6 +302,12 @@ static bool checkBank(bool sheng, uint32_t state, bool ready) {
 }
 
 int main() {
+    // Sheng never uses the raw VIG mapping. Refusing that unrelated
+    // allocation must not cost a whole boot of managed scanout.
+    check(true,-1,NoMemory,Managed,4);
+    check(true,-1,NoMapping,Managed,4);
+    check(false,-1,NoMemory,Boot);
+    check(false,-1,NoMapping,Boot);
     unsigned bad=0;
     for(unsigned i=1;i<=5;++i)bad+=!checkBank(true,0xdead0000u | i,false);
     for(uint32_t state : {0u,3u,0x80000100u,0xffffffffu})bad+=!checkBank(true,state,false);
@@ -314,7 +322,7 @@ int main() {
     check(true,0,Ok,Managed);
     check(true,99,Ok,Managed,4);
     check(true,-1,NoWorker,Managed,4);
-    const Failure failures[]={NoMemory,NoMapping,NoLoop,NoLatch,NoFence,AddFence,AddLatch,
+    const Failure failures[]={NoLoop,NoLatch,NoFence,AddFence,AddLatch,
                               NoBackend,ClaimDenied,NoStart,AccessDenied,StartFailed,
                               NoLayers,NoPoll,NoPages,NoState,NoLock};
     for (int layers : {-1,1}) for(Failure f:failures) check(true,layers,f,Boot);

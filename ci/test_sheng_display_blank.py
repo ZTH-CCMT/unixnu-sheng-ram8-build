@@ -1196,6 +1196,21 @@ CASE = r"""
         assert(preSleep==mmio && !d.completions && d.isSlotPinned(oldSlot) && d.latchRequest==&req);
         asleep=false;
     }
+    if(c=="backendMissing") {
+        const auto *saved=gDpuBackendOps;
+        auto noPoll=*saved;
+        noPoll.pollLatched=nullptr;
+        for(unsigned missing=0;missing<2;++missing) {
+            gDpuBackendOps=missing ? nullptr : &noPoll;
+            const auto before=mmio;
+            ++mock.mdp[0x350ac];
+            gNowUs+=8000;
+            d.latchTick();
+            assert(mmio==before && d.latchRequest==&req && !d.completions && d.isSlotPinned(oldSlot));
+            assert(gReleaseEvents==eventBase && !standby && !backlightOff);
+        }
+        gDpuBackendOps=saved;
+    }
     if(c=="lost") {
         mock.mdp[0x3526c]=0;
         gNowUs+=8000;
@@ -1283,7 +1298,7 @@ def main():
              'queueFull', 'presentRetry', 'solidRetry', 'routeRetry', 'presentExhaust', 'pmDuringWake', 'solidPm',
              'bgRejected', 'bgQueued', 'bgCancelled', 'bgAccepted', 'colorOnly', 'cursorPartial',
              'lostSource', 'lostSourceQueued', 'mapRetry', 'mapMulti', 'mapExhaust',
-             'mapSecond', 'mapInvalid', 'queuedOrder', 'quickDrop',
+             'mapSecond', 'mapInvalid', 'queuedOrder', 'quickDrop', 'backendMissing',
              'pmBlankBefore', 'pmBlankOff', 'pmBlankOnly', 'pmBlankRevoke', 'pmBlankReady',
              'cancelLight', 'cancelLightQuick', 'cancelLightThenDark', 'cancelLightArmed',
              'firstWakeMap', 'firstWakePresent', 'firstWakeAsleep', 'firstWakeSolid',

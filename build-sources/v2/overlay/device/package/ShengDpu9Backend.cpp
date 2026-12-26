@@ -229,8 +229,12 @@ struct MmioRegion {
         if (!mem) return false;
         map = OSSharedPtr<IOMemoryMap>(mem->map(kIOMapAnywhere | kIOMapInhibitCache), OSNoRetain);
         mem->release();
-        va = map ? reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress() + offset) : nullptr;
-        return va != nullptr;
+        if (!map || !map->getVirtualAddress() || map->getLength() < span) {
+            unmap();
+            return false;
+        }
+        va = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress() + offset);
+        return true;
     }
 
     void unmap() {
@@ -253,10 +257,16 @@ struct KernelMmio {
     MmioRegion dsi[2];
 
     bool mapAll() {
-        return mdss.mapPhys(sm8550_dpu9::kMdssPhysBase, sm8550_dpu9::kMdssRegionSize) &&
-               mdp.mapPhys(sm8550_dpu9::kMdpPhysBase, sm8550_dpu9::kMdpRegionSize) &&
-               dsi[0].mapPhys(sm8550_dpu9::kDsi0PhysBase, 0x1000u) &&
-               dsi[1].mapPhys(sm8550_dpu9::kDsi1PhysBase, 0x1000u);
+        // Nothing is programmed until all windows are present. A transient
+        // allocation failure gets one clean retry at startup, never per frame.
+        for (unsigned attempt = 0; attempt < 2; ++attempt) {
+            if (mdss.mapPhys(sm8550_dpu9::kMdssPhysBase, sm8550_dpu9::kMdssRegionSize) &&
+                mdp.mapPhys(sm8550_dpu9::kMdpPhysBase, sm8550_dpu9::kMdpRegionSize) &&
+                dsi[0].mapPhys(sm8550_dpu9::kDsi0PhysBase, 0x1000u) &&
+                dsi[1].mapPhys(sm8550_dpu9::kDsi1PhysBase, 0x1000u)) return true;
+            unmapAll();
+        }
+        return false;
     }
 
     void unmapAll() {
