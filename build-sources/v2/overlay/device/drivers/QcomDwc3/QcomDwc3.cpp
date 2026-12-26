@@ -72,6 +72,7 @@ Region gGcc, gScratch, gPhy, gTcsrMap, gRetimerSe, gQmpPhy;
 IOLock *gPhyMuxLock;
 GeniI2c gRetimerBus;
 bool gSuperSpeed, gRetimerReady, gRetimerPowered, gDpModeActive, gDpFourLane, gDpReverse;
+bool gRetimerConfiguredHost;
 uint16_t gRetimerId;
 uint8_t gRetimerMode = 0xffu;
 void stage(int value) {native_usb_stats[0] = (uint32_t)value;}
@@ -324,6 +325,7 @@ bool retimerWriteConfigTableLocked(bool hostMode) {
     if (!hostMode) ok = ok && retimerWrite(&gRetimerBus, se, 0x04, 0x44); // disable U1 status Rx_Det in Device mode
     ok = ok && retimerWrite(&gRetimerBus, se, 0xa0, 2);
     for (const auto &row : table) ok = ok && retimerWrite(&gRetimerBus, se, row[0], row[1]);
+    if (ok) gRetimerConfiguredHost = hostMode;
     return ok;
 }
 bool retimerEnsureReadyLocked(bool hostMode) {
@@ -352,7 +354,10 @@ bool retimerEnsureReadyLocked(bool hostMode) {
     // qup1_se0 on GPIO 28, 29 with pull up, the serial engine clock and wrap 1's bus clocks on (BRANCH_HALT_VOTED).
     tlmm.va[(28 * 0x1000) / 4] = 3u | 1u << 2; tlmm.va[(29 * 0x1000) / 4] = 3u | 1u << 2; barrier();
     tlmm.map->release();
-    sm8550_gcc_update32(gGcc.va + 0x52008 / 4, 0, 1u << 22 | 1u << 18 | 1u << 19 | 1u << 20 | 1u << 21);
+    if (!sm8550_gcc_update32(gGcc.va + 0x52008 / 4, 0, 1u << 22 | 1u << 18 | 1u << 19 | 1u << 20 | 1u << 21)) {
+        native_usb_stats[32] = 2u << 16;
+        return false;
+    }
     IOSleep(50);
     native_usb_stats[32] = 2u << 16;
     // Nothing brought this engine up before: geni_se_init, the clock from the DFS table's XO level, SCL at 100 kHz from a 19.2 MHz clock
@@ -427,7 +432,12 @@ bool retimerApplyModeLocked(uint8_t mode, bool reverse, bool hostMode = false) {
     return ok;
 }
 bool retimerInit(bool reverse, bool hostMode = false) {
-    if (retimerApplyModeLocked(1u, reverse, hostMode)) return true;
+    // U1 Rx_Det suppression is device-only. Reload the table on a role
+    // swap even if the cable did not move and GPIO7 stayed high.
+    const bool changeRole = gRetimerReady && gRetimerPowered && gRetimerConfiguredHost != hostMode;
+    if (changeRole && !retimerWriteConfigTableLocked(hostMode)) {
+        native_usb_stats[32] = 8u << 16 | gRetimerId;
+    } else if (retimerApplyModeLocked(1u, reverse, hostMode)) return true;
     // USB-only under the PHY mux lock. Cold init may have raised GPIO7,
     // and the final three mode writes can fail after the table was loaded.
     // Invalidate the programmed state even if the reset pin is unavailable.
@@ -447,8 +457,8 @@ bool qmpInit(bool reverse) {
     *reset = *reset | 1u; *common = *common | 1u; barrier(); IODelay(150);
     *common = *common & ~1u; *dpReset = *dpReset & ~1u; *reset = *reset & ~1u; barrier(); IODelay(150);
     if (!rcg(0x39070, 0) || !branch(0x39060) || !branch(0x39064)) return false;
-    sm8550_gcc_update32(gGcc.va + 0x3906c / 4, 3u, 0);                          // the pipe clock comes from the PHY
-    sm8550_gcc_update32(gGcc.va + 0x39068 / 4, 0, 1u);
+    if (!sm8550_gcc_update32(gGcc.va + 0x3906c / 4, 3u, 0) || // the pipe clock comes from the PHY
+        !sm8550_gcc_update32(gGcc.va + 0x39068 / 4, 0, 1u)) return false;
     wr(kQmpComPower, rd(kQmpComPower) | 1u);
     wr(kQmpComResetOvrd, rd(kQmpComResetOvrd) | 0xfu);
     wr(kQmpComTypec, 1u << 1 | (reverse ? 1u : 0));                             // software port select
@@ -465,15 +475,22 @@ bool qmpInit(bool reverse) {
     native_usb_stats[33] = rd(kQmpStatus);
     return ok;
 }
+bool configureUsb3Locked(bool reverse, bool hostMode) {
+    native_usb_stats[34] = reverse;
+    if (!retimerInit(reverse, hostMode)) return false;
+    if (qmpInit(reverse)) return true;
+    // Never advertise a working retimer path while the PHY is not ready.
+    (void)retimerApplyModeLocked(0u, false, hostMode);
+    return false;
+}
 // The USB 3 path, or false for USB 2 only with the UTMI clock in place of the PIPE clock (a USB 2 cable still works on the former).
 bool superSpeedInit(bool hostMode = false) {
     Region tlmm = {};
     if (!mapRegion(tlmm, 0xf100000, 0x10000)) return false;
     const bool reverse = tlmm.va[(11 * 0x1000 + 4) / 4] & 1u;                   // orientation-gpios, tlmm 11, active high
-    native_usb_stats[34] = reverse;
     tlmm.map->release();
     if (gPhyMuxLock) IOLockLock(gPhyMuxLock);
-    const bool ok = gDpModeActive ? false : (retimerInit(reverse, hostMode) && qmpInit(reverse));
+    const bool ok = !gDpModeActive && configureUsb3Locked(reverse, hostMode);
     if (gPhyMuxLock) IOLockUnlock(gPhyMuxLock);
     return ok;
 }
@@ -1229,6 +1246,7 @@ namespace {
 bool bringUp() {
     stage(1);
     if (!gPhyMuxLock) gPhyMuxLock = IOLockAlloc();
+    if (!gPhyMuxLock) {stage(-1); return false;}
     if (!mapRegion(gGcc, kGcc, 0x1f0000) || !mapRegion(gTcsrMap, kTcsr, 0x1000) || !mapRegion(gPhy, kPhy, 0x1000) ||
         !mapRegion(gScratch, kQscratch & ~0xfffull, 0x1000)) {stage(-1); return false;}
     gScratch.va += (kQscratch & 0xfff) / 4;
@@ -1249,7 +1267,7 @@ bool bringUp() {
     uint32_t usbSs = 1u;
     PE_parse_boot_argn("usb-ss", &usbSs, sizeof usbSs);
     gUsbSsDisabled = (usbSs == 0u);
-    gSuperSpeed = !gUsbSsDisabled && superSpeedInit();
+    gSuperSpeed = !gUsbSsDisabled && superSpeedInit(gUsbHostOnly);
     if (gSuperSpeed) selectPipeClock();
     else selectUtmiClock();
     stage(8);
@@ -1475,7 +1493,7 @@ void setCoreRole(int role) {
             // Optional hard reset of USB30_PRIM_BCR + full clocks/PHYs before entering Host.
             clocksAndResets();
             reinitEusb2ForRole(true);
-            gSuperSpeed = !gUsbSsDisabled && superSpeedInit();
+            gSuperSpeed = !gUsbSsDisabled && superSpeedInit(true);
         } else {
             reinitEusb2ForRole(true);
         }
@@ -1516,24 +1534,27 @@ void setCoreRole(int role) {
 }
 // qmp_combo_typec_switch_set and ps5169: the lanes follow the plug. The GPIO means something once a cable is in.
 void followOrientation(bool hostMode) {
-    Region tlmm = {};
-    if (!mapRegion(tlmm, 0xf100000, 0x10000)) return;
-    const uint32_t reverse = tlmm.va[(11 * 0x1000 + 4) / 4] & 1u;
-    tlmm.map->release();
     if (gUsbSsDisabled || __atomic_load_n(&gDpModeActive, __ATOMIC_ACQUIRE)) return;
-    if (gSuperSpeed && reverse != native_usb_stats[34]) {
-        gSuperSpeed = superSpeedInit(hostMode);
-        if (!gSuperSpeed) selectUtmiClock();
-    } else if (gSuperSpeed && gRetimerReady) {
-        if (gPhyMuxLock) IOLockLock(gPhyMuxLock);
-        if (!__atomic_load_n(&gDpModeActive, __ATOMIC_ACQUIRE) && (!gRetimerPowered || gRetimerMode == 0u)) {
-            if (!retimerInit(reverse != 0u, hostMode)) {
-                gSuperSpeed = false;
-                selectUtmiClock();
-            }
+    Region tlmm = {};
+    const bool mapped = mapRegion(tlmm, 0xf100000, 0x10000);
+    const uint32_t reverse = mapped ? tlmm.va[(11 * 0x1000 + 4) / 4] & 1u : 0u;
+    if (mapped) tlmm.map->release();
+    IOLockLock(gPhyMuxLock);
+    if (!__atomic_load_n(&gDpModeActive, __ATOMIC_ACQUIRE)) {
+        const bool wasSuperSpeed = gSuperSpeed;
+        if (!mapped) {
+            gSuperSpeed = false;
+        } else if (!gSuperSpeed || reverse != native_usb_stats[34]) {
+            // One retry on a new attachment, never from a periodic poll.
+            gSuperSpeed = configureUsb3Locked(reverse != 0u, hostMode);
+        } else if (!gRetimerReady || !gRetimerPowered || gRetimerMode != 1u ||
+                   gRetimerConfiguredHost != hostMode) {
+            gSuperSpeed = retimerInit(reverse != 0u, hostMode);
         }
-        if (gPhyMuxLock) IOLockUnlock(gPhyMuxLock);
+        if (!gSuperSpeed) selectUtmiClock();
+        else if (!wasSuperSpeed) selectPipeClock();
     }
+    IOLockUnlock(gPhyMuxLock);
 }
 // Power for the host tree. Without it the root ports fell back to kPowerStateSuspended during enumeration, the link went to U3 and the first
 // GET_DESCRIPTOR failed. Why nothing below keeps them on is not known yet; this holds the ports on while the host role lasts. The approach

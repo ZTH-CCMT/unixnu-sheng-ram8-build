@@ -25,18 +25,20 @@ Region gGcc={&mem,regs}, gScratch={&mem,scratch}, gRetimerSe={};
 GeniI2c gRetimerBus;
 volatile uint32_t native_usb_stats[54];
 bool gSuperSpeed, gRetimerReady, gRetimerPowered, gDpModeActive, gUsbSsDisabled;
+bool gUsbHostOnly, gRetimerConfiguredHost,failQmp,failOrientation;
 uint16_t gRetimerId;
 uint8_t gRetimerMode = 0xffu;
 int gPhyMuxLock=1, locks=0;
 int nwrite, failedAt, written[64], value[64], starts, orientReads;
 bool mapRegion(Region& r, uint32_t addr, uint32_t){
-  if(addr==0xf100000) {r={&mem,tlmmRegs};orientReads++;return true;}
+  if(addr==0xf100000) {if(failOrientation)return false;r={&mem,tlmmRegs};orientReads++;return true;}
   if(addr==0xa80000) {r={&mem,seRegs};return true;}
   return false;
 }
 void IOSleep(int){}
 void barrier(){}
-void sm8550_gcc_update32(volatile uint32_t*,uint32_t,uint32_t){}
+bool failVote;
+bool sm8550_gcc_update32(volatile uint32_t*,uint32_t,uint32_t){return !failVote;}
 int geni_i2c_prepare(GeniI2c*,const GeniIo*,int,uint32_t*){return 0;}
 int geni_i2c_start_read(GeniI2c* b,uint8_t reg){b->data=reg==0xac ? 0x69 : 0x51;return 0;}
 bool i2cFinish(GeniI2c*,volatile uint32_t*){return true;}
@@ -45,13 +47,14 @@ bool retimerWrite(GeniI2c*,volatile uint32_t*,uint8_t reg,uint8_t val){
     if(reg==0x9d && val==0x80)starts++;
     return nwrite!=failedAt;
 }
-bool qmpInit(bool){return true;}
+bool qmpInit(bool){return !failQmp;}
 void IOLockLock(int){REQUIRE(locks++==0);}
 void IOLockUnlock(int){REQUIRE(--locks==0);}
 """
 signatures=['void selectUtmiClock(', 'void selectPipeClock(', 'bool retimerSetGpio7Locked(',
             'bool retimerWriteConfigTableLocked(', 'bool retimerEnsureReadyLocked(',
-            'bool retimerApplyModeLocked(', 'bool retimerInit(', 'bool superSpeedInit(', 'void followOrientation(']
+            'bool retimerApplyModeLocked(', 'bool retimerInit(', 'bool configureUsb3Locked(',
+            'bool superSpeedInit(', 'void followOrientation(']
 tests=r"""
 constexpr int orient=(11*0x1000+4)/4, gpio7=(7*0x1000+4)/4;
 void fresh(bool reverse=false){
@@ -70,12 +73,29 @@ int main(){
     int total=0,ignored=0,skipped=0,unready=0,cold=0,changed=0;
     for (int rev=0;rev<2;rev++){
         bool reverse=rev!=0;
+        failVote=true;fresh(reverse);
+        REQUIRE(!gSuperSpeed && !gRetimerPowered && !tlmmRegs[gpio7] && !nwrite && (scratch[2]&9)==9);
+        failVote=false;followOrientation(false);
+        REQUIRE(gSuperSpeed && gRetimerPowered && gRetimerMode==1 && !(scratch[2]&9));
+        gUsbHostOnly=true;fresh(reverse);REQUIRE(gRetimerConfiguredHost && nwrite==31 && written[4]!=4);
+        gUsbHostOnly=false;
         fresh(reverse);
         REQUIRE(gSuperSpeed && gRetimerReady && gRetimerMode==1 && gRetimerPowered);
         int num=nwrite;
         REQUIRE(num==32 && written[4]==4 && value[4]==0x44);
         REQUIRE((native_usb_stats[32]>>16)==7 && scratch[2]==0);
         nwrite=0; followOrientation(false); REQUIRE(nwrite==0 && gSuperSpeed);
+        followOrientation(true);
+        REQUIRE(gRetimerConfiguredHost && nwrite==num-1 && written[4]!=4);
+        nwrite=0;followOrientation(true);REQUIRE(!nwrite);
+        followOrientation(false);
+        REQUIRE(!gRetimerConfiguredHost && nwrite==num && written[4]==4 && value[4]==0x44);
+        nwrite=0;failOrientation=true;followOrientation(false);
+        REQUIRE(!gSuperSpeed && !nwrite && (scratch[2]&9)==9);
+        failOrientation=false;failQmp=true;followOrientation(false);
+        REQUIRE(!gSuperSpeed && !gRetimerPowered && !gRetimerMode && (scratch[2]&9)==9);
+        nwrite=0;failQmp=false;followOrientation(false);
+        REQUIRE(gSuperSpeed && gRetimerPowered && gRetimerMode==1 && !(scratch[2]&9));
         disconnect(); followOrientation(false); REQUIRE(nwrite==num && gSuperSpeed && gRetimerMode==1);
         disconnect(); gDpModeActive=true;followOrientation(false); REQUIRE(!nwrite && gSuperSpeed);
         gDpModeActive=false;gUsbSsDisabled=true;followOrientation(false); REQUIRE(!nwrite);
@@ -93,10 +113,10 @@ int main(){
             if(gSuperSpeed || (scratch[2]&9)!=9) ignored++;
             if(gRetimerPowered || tlmmRegs[gpio7]!=0 || gRetimerMode!=0)unready++;
             int failedReg=written[i];
-            // explicit subsequent PS5169 mode request, independent of whether the
-            // downgraded USB session will attempt another SuperSpeed init.
+            // A retry must be reachable from an actual cable event.
             failedAt=0;nwrite=starts=0;
-            REQUIRE(retimerInit(reverse,false));
+            followOrientation(false);
+            REQUIRE(gSuperSpeed && !(scratch[2]&9) && !locks);
             if(starts!=1 || nwrite!=num || !gRetimerPowered || gRetimerMode!=1)skipped++;
             if(i==4 && !reverse)printf("same orientation failed reg=0x%02x SS=%d UTMI=%d retry writes=%d, expected=%d\n",failedReg,gSuperSpeed,(scratch[2]&9)==9,nwrite,num);
         }
@@ -109,7 +129,7 @@ int main(){
 
 def main(source):
     original = source.read_text(encoding="utf-8")
-    begin = original.index("    gSuperSpeed = !gUsbSsDisabled && superSpeedInit();",
+    begin = original.index("    gSuperSpeed = !gUsbSsDisabled && superSpeedInit(gUsbHostOnly);",
                            original.index("bool bringUp()"))
     boot = original[begin:original.index("    stage(8);", begin)]
     body = stub + "".join(extract(original, sig) for sig in signatures) + tests.replace("@BOOT@", boot)
