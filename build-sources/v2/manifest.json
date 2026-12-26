@@ -153,7 +153,7 @@
     "device/package/tests/sheng_dpu9_backend_host.cpp": {
       "repository": "device",
       "path": "package/tests/sheng_dpu9_backend_host.cpp",
-      "sha256": "20d6f33c98d8fad98cf4aed20b0d97599ead5d478b61eb9a26d98126e9ae2924",
+      "sha256": "3da44804417a8d66583194bd75a41a4b66425938fae5aba76f810ed574d922b1",
       "before_sha256": "a8384ce87287fa1609fd263ee5b1c5594cf91148518cba882f5963a24a7a80c0"
     },
     "device/package/TouchProbe.cpp": {

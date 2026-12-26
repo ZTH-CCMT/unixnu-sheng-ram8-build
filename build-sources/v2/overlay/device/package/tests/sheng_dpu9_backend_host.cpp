@@ -30,6 +30,8 @@ struct MockRegs {
     unsigned startupProbes = 0u, prematureModes = 0u;
     unsigned flushReads = 0u, clearAfter = 0u;
     unsigned fpWrites = 0;
+    bool advanceFrameOnFlush = false;
+    unsigned flushAdvances = 0;
 };
 
 uint32_t mRdMdss(void *c, uint32_t o) { auto *m = static_cast<MockRegs *>(c); return m->mdss[o]; }
@@ -48,6 +50,10 @@ uint32_t mRdMdp(void *c, uint32_t o) {
 }
 void     mWrMdp(void *c, uint32_t o, uint32_t v) {
     auto *m = static_cast<MockRegs *>(c);
+    if (m->advanceFrameOnFlush && o == sm8550_dpu9::ctlBase(0u) + sm8550_dpu9::kCtlFlush) {
+        ++m->mdp[0x350ac];
+        ++m->flushAdvances;
+    }
     if ((o & 0xfffu) == 0x200u) {
         for (unsigned p=0; p<sm8550_dpu9::kPipeCount; ++p)
             if (o == sm8550_dpu9::ssppBase(p)+0x200u) ++m->fpWrites;

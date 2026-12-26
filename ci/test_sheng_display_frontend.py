@@ -391,10 +391,12 @@ LATCH_CASES = r"""
     // the next poll with the SAME frame must not recycle the previous page.
     for(unsigned pollUs : {150u,500u}) {
         Gate crossing;
-        advanceOnWrite=true;
+        mock.advanceFrameOnFlush=true;
+        const unsigned injected=mock.flushAdvances;
         const unsigned before=mock.mdp[0x350ac];
         const auto oldPa=swap(crossing);
-        advanceOnWrite=false;
+        mock.advanceFrameOnFlush=false;
+        assert(mock.flushAdvances==injected+1u && mock.mdp[0x350ac]==before+1u);
         assert(crossing.state.pendingStartCounter==before+1u);
         mock.mdp[flush]=0;
         unsigned elapsed=0;
@@ -416,10 +418,6 @@ LATCH_CASES = r"""
 def latch(src, sources):
     fixture = (sources / "device/package/tests/sheng_dpu9_backend_host.cpp").read_text(encoding="utf-8")
     head, setup = fixture[:fixture.index("    // 2. Same-layout fast flip")].split("int main() {")
-    head = head.replace("void     mWrMdp", "static bool advanceOnWrite=false;\nvoid     mWrMdp")
-    head = head.replace("static_cast<MockRegs *>(c)->mdp[o] = v;",
-                        "if(advanceOnWrite && o==sm8550_dpu9::ctlBase(0u)+sm8550_dpu9::kCtlFlush)"
-                        " ++static_cast<MockRegs *>(c)->mdp[0x350ac]; static_cast<MockRegs *>(c)->mdp[o] = v;")
     methods = section(src, "    struct ScanoutAccess {", "    static bool validUbwcCoverage(")
     # Stop at the end of the gate. Success is the only path allowed to retire.
     methods += section(src, "    void latchTick() {", "        if(native_latch::finishLatch(")
