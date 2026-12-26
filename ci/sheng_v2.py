@@ -188,6 +188,11 @@ def main():
             'Packed ADT does not contain the dummy identity')
     payload_report = work / 'payload/payload.json'
     payload_info = json_file(payload_report)
+    packed_args = payload_info['kernel_args'].split()
+    for key in ('fb-half', 'dpu-scanout', 'log-display'):
+        require([a for a in packed_args if a.startswith(key + '=')] ==
+                [a for a in board['payload']['kernel_args'] if a.startswith(key + '=')],
+                f'Packed display option differs from sheng profile: {key}')
     require(digest(adt) == payload_info['adt_sha256'], 'Packed ADT digest differs')
     payload_kernel = stage / 'payload-kernel-check.macho'
     fat_readback(payload, 'Payloads/kernel.macho', payload_kernel)

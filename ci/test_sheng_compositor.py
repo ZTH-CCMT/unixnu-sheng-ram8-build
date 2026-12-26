@@ -26,7 +26,7 @@ def run(top, addon):
     updates = profile['payload']['runtime']['launchd_job_environment']
     case.assertNotIn(label, board['payload']['runtime']['launchd_job_environment'])
     case.assertEqual(updates[label], {'CA_DISPLAY_EDR_HEADROOM': '1', 'CA_FP16_MIN_HEADROOM': '1e30',
-                                      'CA_ALLOW_EDR_MIRRORING': '0'})
+                                      'CA_ALLOW_EDR_MIRRORING': '0', 'CA_DISABLE_FRAMEBUFFER_COMPRESSION': '1'})
     with case.assertRaisesRegex(SystemExit, 'missing its display settings'):
         check_compositor(addon, updates[label])
     raw, = [body for name, _, body in add['read'](addon) if name == 'xpc/launchd.plist']

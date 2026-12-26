@@ -51,7 +51,7 @@
     "device/board.toml": {
       "repository": "device",
       "path": "board.toml",
-      "sha256": "33733452db8d4d2d68502b373405e102dee787cb541d59fb588346f3c4640029",
+      "sha256": "e143d8bba9567cf647510356e75367f9828143c3fc09ed9a65a172cb31770acb",
       "before_sha256": "64a76ec8329ddbe16e17f055e49a060a95559a4a9830fdd2ebddb31ff8be989e"
     },
     "device/drivers/ShengUfs/RootLayout.h": {
@@ -75,7 +75,7 @@
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
       "repository": "UniXNU/drivers/GopFramebuffer",
       "path": "NativeLegacyDisplay.cpp",
-      "sha256": "c72ea5e17aa9376d42bf5d7d3f086c81a10c813b73e5352d53fffeb60eb4ad11",
+      "sha256": "c222974754ef01a9152a3182ead62f0574af8b77b3d9be2d9c7f30519e9b0c1b",
       "before_sha256": "95e1773873604046f6bcc67a495f790e0ba4c74458f58d3918c73f71fce32fc3"
     },
     "device/drivers/ShengHidInput/test_touch_timer.py": {

@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 
 
 def extract(text, start, end):
@@ -91,9 +92,25 @@ static unsigned standby=0, wakeCount=0, waitCount=0;
 static bool asleep=false;
 void sheng_display_standby_notify(bool on) { if(on)++standby;else ++wakeCount; }
 """)
-    helpers = helpers.replace('static bool PE_parse_boot_argn(const char *, void *out, int len) {',
-                              'static bool PE_parse_boot_argn(const char *arg, void *out, int len) {'
-                              ' if(!strcmp(arg,"offline-legacy-retire"))return false;')
+    helpers = helpers.replace('static bool PE_parse_boot_argn(const char *, void *out, int len) {', '''
+static unsigned halfMode, halfQueries;
+static bool PE_parse_boot_argn(const char *arg, void *out, int len) {
+    if(!strcmp(arg,"offline-legacy-retire"))return false;
+    if(!strcmp(arg,"fb-half")) {
+        ++halfQueries;
+        if(!halfMode)return false;
+        assert(len==sizeof(halfMode));memcpy(out,&halfMode,sizeof(halfMode));return true;
+    }
+''')
+    # The upstream mock always returns SDR and hard-codes the GPU format.
+    # Run the production iPad transfer, CPU lookup and GPU offer instead.
+    helpers = helpers.replace(extract(helpers,'static uint8_t nativeReadSurfaceTransfer(', '\n'),
+                              extract(source,'static inline uint8_t nativeReadSurfaceTransfer(',
+                                      'static bool nativeReadSurfaceVideo('))
+    helpers += '\n#include "NativeHalfCodes.h"\n#define IOMalloc malloc\n#define IOFree(p,n) free(p)\n'
+    helpers += extract(source, 'static uint32_t nativeHalfOfferFormat()',
+                       '#if defined(NATIVE_LEGACY_MACOS)')
+    helpers += '\n#undef IOMalloc\n#undef IOFree\n'
     helpers = helpers.replace('static bool native_legacy_prepare_scanout() { return true; }',
                               'static bool prepareOk=true;'
                               'static bool native_legacy_prepare_scanout() { return prepareOk; }')
@@ -134,6 +151,8 @@ enum {GpuTraceDisplayLatch};
 """
 
     display=extract(test,'struct Timer {','    void finishTransfer(')
+    display=display.replace(extract(display,'    static uint32_t halfOfferFormat()', '\n'),
+                            extract(source,'    static uint32_t halfOfferFormat()', '    // The refresh tick'))
     display=display.replace('struct Timer {','struct Timer {unsigned us=0; void setTimeoutUS(unsigned n){us=n;}')
     display=display.replace('struct Display {','struct Display : IOMobileFramebufferLegacy {')
     display=display.replace('    native_display::SnapshotPin snapshotPin;', '').replace('    static inline const char scanBlank = 0;', '')
@@ -206,6 +225,7 @@ CASE = r"""
     assert(ops->pollLatched(ops->context,&confirm));
     assert(argc==2);
     const std::string c=argv[1];
+    halfMode=c=="halfLinear"?1u:c=="halfDefault"?0u:@BOARD_HALF@u;
     NativeDpuBackendOps hooked=*ops;
     if(c=="reject")hooked.presentWithBackground=[](void*,const native_dpu::LayerDesc*,uint32_t,uint32_t,bool,uint64_t*){return false;};
     gDpuBackendOps=&hooked;
@@ -245,7 +265,8 @@ CASE = r"""
     OSObject *empty[4]={};
     uint32_t rects[4][4]={};
     auto req=makeMlReq(empty,rects,rects,0x8000000fu,0,0xff000000u,3048,2032);
-    const bool fp16=c=="halfPresent" || c=="halfReject" || c=="halfRoute";
+    const bool continuous=c=="halfPresent" || c=="halfLinear" || c=="halfDefault";
+    const bool fp16=continuous || c=="halfReject" || c=="halfRoute";
     const uint32_t pitch=fp16?24576u:stride;
     IOMemoryDescriptor B(0x950000000ull,pitch*2032u);
     FakeSurface bright(&B,3048,2032,pitch,pitch*2032u,fp16?0x52476841U:0x42475241U,0);
@@ -255,12 +276,49 @@ CASE = r"""
                           : makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
     if(fp16) {
         d.directPagesCap=native_dpu::kMaxSlotPages;
-        state.fp16Enabled=true;
+        state.fp16Enabled=(ops->capabilities & native_dpu::kCapFp16Rgha)!=0;
+        const bool encoded=c=="halfPresent";
+        if(continuous) {
+            const uint64_t gray=0x3c00380038003800ull;
+            uint32_t pixel=0;
+            assert(convertHalfRows(&pixel,4,4,&gray,8,8,1,1));
+            const auto expected=encoded?0xff808080u:0xffbcbcbcu;
+            if(pixel!=expected) {
+                fprintf(stderr,"fb-half=%u gray=%u expected=%u\n",halfMode,pixel&255u,expected&255u);
+                return 2;
+            }
+            assert(d.halfOfferFormat()==(encoded?NGP_RGBA16F_ENCODED:NGP_RGBA16F_LINEAR));
+            // All FP16 bit patterns in all three components, with odd source
+            // alignment and independent padding. Never write the row margin.
+            constexpr unsigned w=256, h=256, pitchIn=w*8+1;
+            std::vector<uint8_t> src(pitchIn*h,0);
+            std::vector<uint32_t> dst((w+1)*h,0xdeadbeef);
+            for(unsigned i=0;i<65536u;++i) {
+                const uint64_t p=i|(uint64_t(i^0x8000u)<<16)|(uint64_t(i^0xffffu)<<32);
+                memcpy(&src[(i/w)*pitchIn+8*(i%w)],&p,8);
+            }
+            assert(convertHalfRows(dst.data(),dst.size()*4,(w+1)*4,src.data(),src.size(),pitchIn,w,h));
+            for(unsigned i=0;i<65536u;++i) {
+                const uint32_t r=native_half::code(i,encoded),g=native_half::code(i^0x8000u,encoded);
+                const uint32_t b=native_half::code(i^0xffffu,encoded);
+                assert(dst[(i/w)*(w+1)+(i%w)]==(0xff000000u|(r<<16)|(g<<8)|b));
+            }
+            for(unsigned y=0;y<h;++y)assert(dst[y*(w+1)+w]==0xdeadbeef);
+            assert(!convertHalfRows(&pixel,4,4,&gray,7,8,1,1));
+            assert(!convertHalfRows(&pixel,4,4,&gray,8,UINT64_MAX-7,1,2));
+            assert(!convertHalfRows(&pixel,4,4,&gray,8,8,0,1));
+        }
+        const unsigned frames=continuous?120:8;
+        const auto fast=gDpu9.fastFlips;
+        const auto direct=native_legacy_direct[0];
+        IOMemoryDescriptor C(0x960000000ull,pitch*2032u);
+        FakeSurface alternate(&C,3048,2032,pitch,pitch*2032u,0x52476841U,0);
         static unsigned attempts=0;
         if(c=="halfReject")hooked.presentWithBackground=[](void*,const native_dpu::LayerDesc*,uint32_t,uint32_t,bool,uint64_t*){++attempts;return false;};
         if(c=="halfRoute")hooked.canScanout=[](void*,const native_dpu::LayerDesc*,uint32_t){return false;};
-        for(unsigned frame=0;frame<8;++frame) {
-            auto visible=next;
+        for(unsigned frame=0;frame<frames;++frame) {
+            pages[0]=frame%2?&alternate:&bright;
+            auto visible=makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
             bool valid=d.validateSwapMultiLayer(&visible);
             if(c=="halfRoute") {assert(!valid);continue;}
             assert(valid);
@@ -273,11 +331,24 @@ CASE = r"""
                 assert(d.latchRequest==&visible);
                 ++mock.mdp[0x350ac];mock.mdp[flushReg]=0;gNowUs+=8000;
                 d.latchTick();
-                assert(d.shownSlot!=oldSlot && d.shownSlot>=0 && d.completions==1);
-                break;
+                assert(d.shownSlot>=0 && d.completions==frame+1);
+                assert(state.slots[d.shownSlot].surface==pages[0]);
+                assert(state.curLayerState[0].transfer==(encoded?0u:1u));
+                assert(gDpu9.lastPlan.count==2u);
+                for(unsigned i=0;i<2;++i) {
+                    auto base=sm8550_dpu9::ssppBase(gDpu9.lastPlan.items[i].pipe);
+                    assert(mock.mdp[base+sm8550_dpu9::kSsppFp16Rec0Offset]==(encoded?0u:0x10u));
+                }
             }
         }
-        assert(native_legacy_formats[2]==(c=="halfPresent"?1u:8u));
+        assert(native_legacy_formats[2]==frames);
+        if(continuous) {
+            assert(native_legacy_direct[0]==direct+frames && gDpu9.fastFlips==fast+frames-1);
+            if(halfQueries!=1u) {
+                fprintf(stderr,"fb-half boot queries=%u for %u direct frames\n",halfQueries,frames);
+                return 3;
+            }
+        }
         if(c=="halfRoute")assert(native_legacy_swapstat[0]==0);
         if(c=="halfReject")assert(attempts==8);
         assert(native_legacy_direct[7]==0 && native_legacy_swapstat[7]==0);
@@ -740,8 +811,12 @@ def get_source(top, overlay):
     aliases = ''.join(f'#define {name} host_{name}\n' for name in (
         'sheng_dpu_vblank_arm', 'sheng_display_standby_notify',
         'sheng_display_standby_wait_awake', 'sheng_display_standby_can_scanout'))
+    board=tomllib.loads(read('device/board.toml'))
+    modes=[int(arg.split('=')[1]) for arg in board['payload']['kernel_args'] if arg.startswith('fb-half=')]
+    if len(modes)>1:
+        raise ValueError('Conflicting half-float arguments')
     return (head + aliases + helpers + family + methods + 'int main(int argc,char **argv) {'
-            + setup + CASE)
+            + setup + CASE.replace('@BOARD_HALF@',str(modes[0] if modes else 0)))
 
 
 def main():
@@ -754,7 +829,8 @@ def main():
              'lostCancel', 'brightCancel', 'lateBright', 'brightAck', 'pmCancel',
              'visibleCancel', 'brightCancelBlack', 'wakeTimeout', 'wakePrepare', 'wakeRetry',
              'wakeCancel', 'wakePM', 'wakeBlack', 'wakeExhaust', 'pmBlocked', 'pmAtLatch',
-             'slotPressure', 'cancelRestore', 'blankPressure', 'halfPresent', 'halfReject', 'halfRoute')
+             'slotPressure', 'cancelRestore', 'blankPressure', 'halfPresent', 'halfLinear', 'halfDefault',
+             'halfReject', 'halfRoute')
     with tempfile.TemporaryDirectory(prefix='sheng-black-') as folder:
         src = Path(folder) / 'black.cpp'
         exe = src.with_suffix('.exe' if os.name == 'nt' else '')

@@ -526,36 +526,54 @@ static bool nativeReadSurfaceVideo(OSObject *surface,uint32_t format,const nativ
     return false;
 #endif
 }
-// One byte per positive half bit pattern (32768); negative values and NaNs give 0, values of 1.0 and above 255.
+// The DPU, GPU offer and emergency CPU copy must agree on the same transfer.
+// Boot arguments are immutable. Keep the hot path free of command-line scans.
+static uint32_t nativeHalfOfferFormat() {
+    static uint32_t cached;
+    uint32_t format=__atomic_load_n(&cached,__ATOMIC_RELAXED);
+    if(!format) {
+        unsigned mode=1;PE_parse_boot_argn("fb-half",&mode,sizeof(mode));
+        format=mode==2?NGP_RGBA16F_ENCODED:NGP_RGBA16F_LINEAR;
+        __atomic_store_n(&cached,format,__ATOMIC_RELAXED);
+    }
+    return format;
+}
+// A full 16-bit table folds sign handling into the three component lookups.
 static uint8_t *halfTable() {
     static uint8_t *table;
-    if(table)return table;
-    uint8_t *made=static_cast<uint8_t *>(IOMalloc(32768));
+    if(auto *ready=__atomic_load_n(&table,__ATOMIC_ACQUIRE))return ready;
+    constexpr unsigned bytes=65536u;
+    uint8_t *made=static_cast<uint8_t *>(IOMalloc(bytes));
     if(!made)return nullptr;
-    unsigned mode=1;PE_parse_boot_argn("fb-half",&mode,sizeof(mode));
-    const uint16_t *thresholds=mode==2?native_half::kEncoded:native_half::kLinear;
+    const uint16_t *thresholds=nativeHalfOfferFormat()==NGP_RGBA16F_ENCODED?native_half::kEncoded:native_half::kLinear;
     unsigned code=0;
-    for(unsigned bits=0;bits<32768;++bits) {
+    for(unsigned bits=0;bits<=0x7c00;++bits) {
         while(code<255 && bits>=thresholds[code])++code;
-        made[bits]=(bits>=0x7c00)?(bits==0x7c00?255:0):uint8_t(code);
+        made[bits]=uint8_t(code);
     }
-    if(!__sync_bool_compare_and_swap(&table,(uint8_t *)nullptr,made))IOFree(made,32768);
-    return table;
+    memset(made+0x7c01,0,bytes-0x7c01); // NaNs and all negative inputs
+    uint8_t *expected=nullptr;
+    if(__atomic_compare_exchange_n(&table,&expected,made,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return made;
+    IOFree(made,bytes);
+    return expected;
 }
 // Rows of RGBA half floats to the scanout's BGRA rows (alpha opaque). Returns false when the table cannot be made or a row runs past either end.
 static bool convertHalfRows(volatile void *dst,uint64_t dstLength,uint64_t dstStride,const void *src,uint64_t srcLength,uint64_t srcStride,
                             uint32_t width,uint32_t height) {
+    const uint64_t dstRow=uint64_t(width)*4,srcRow=uint64_t(width)*8;
+    if(!src || !dst || !width || !height || (uintptr_t(dst)&3u) || (dstStride&3u) ||
+       dstStride<dstRow || srcStride<srcRow || dstLength<dstRow || srcLength<srcRow ||
+       height-1>(dstLength-dstRow)/dstStride || height-1>(srcLength-srcRow)/srcStride)return false;
     const uint8_t *table=halfTable();
-    if(!table || dstStride<uint64_t(width)*4 || srcStride<uint64_t(width)*8 || !height ||
-       dstStride*(height-1)+uint64_t(width)*4>dstLength || srcStride*(height-1)+uint64_t(width)*8>srcLength)return false;
+    if(!table)return false;
     for(uint32_t y=0;y<height;++y) {
-        const uint64_t *in=reinterpret_cast<const uint64_t *>(static_cast<const uint8_t *>(src)+srcStride*y);
+        const uint8_t *in=static_cast<const uint8_t *>(src)+srcStride*y;
         volatile uint32_t *out=reinterpret_cast<volatile uint32_t *>(static_cast<volatile uint8_t *>(dst)+dstStride*y);
         for(uint32_t x=0;x<width;++x) {
-            const uint64_t p=in[x];
-            const uint32_t r=uint32_t(p)&0xffff,g=uint32_t(p>>16)&0xffff,b=uint32_t(p>>32)&0xffff;
-            const uint32_t rv=(r&0x8000)?0:table[r],gv=(g&0x8000)?0:table[g],bv=(b&0x8000)?0:table[b];
-            out[x]=0xff000000u|(rv<<16)|(gv<<8)|bv;
+            uint64_t p;
+            __builtin_memcpy(&p,in+uint64_t(x)*8,8);
+            out[x]=0xff000000u|(uint32_t(table[uint16_t(p)])<<16)|
+                   (uint32_t(table[uint16_t(p>>16)])<<8)|table[uint16_t(p>>32)];
         }
     }
     return true;
@@ -695,8 +713,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     bool gpuRetired=false;
     // How a half-float surface is encoded (boot-arg fb-half=2: values already sRGB-encoded), as the GPU client converts it.
     static uint32_t halfOfferFormat() {
-        unsigned mode=1;PE_parse_boot_argn("fb-half",&mode,sizeof(mode));
-        return mode==2?NGP_RGBA16F_ENCODED:NGP_RGBA16F_LINEAR;
+        return nativeHalfOfferFormat();
     }
     // The refresh tick runs on the family's work loop, the loop of the command gate that registers and removes the vsync clients, so the
     // client queue (kLegacyVsyncClients) never changes while the sender walks it.
@@ -3872,7 +3889,8 @@ public:
                             plan.layers[l].surface=surf;
                             plan.layers[l].format=format;
                             plan.layers[l].planes=planes;
-                            plan.layers[l].transfer=nativeReadSurfaceTransfer(surf,format,halfOfferFormat());
+                            plan.layers[l].transfer=nativeReadSurfaceTransfer(surf,format,
+                                nativeHalf(format,planes)?halfOfferFormat():NGP_BGRX8888);
                             plan.layers[l].stride=uint32_t(stride);
                             plan.layers[l].geom=geom;
                             plan.layers[l].video={};
