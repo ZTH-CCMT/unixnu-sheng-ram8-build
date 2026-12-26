@@ -19,18 +19,18 @@ using IOLock = int;
 using wait_result_t = int;
 using IOReturn = int;
 enum { THREAD_UNINT=0, THREAD_TIMED_OUT=1, kMillisecondScale=1, kIOServiceSynchronous=1,
-       kIOReturnSuccess=0, kIOReturnNotReady=7, kIOReturnBusy=8 };
+       kIOReturnSuccess=0, kIOReturnNotReady=7, kIOReturnBusy=8, kIOReturnTimeout=9 };
 volatile uint32_t native_usb_stats[64];
 struct QcomUcsi {};
 struct QcomDwc3Xhci {};
 struct QcomDwc3Nub {
-    void terminate(int){}
+    bool terminate(int);
     void PMstop(){}
     void release(){}
     static void route(QcomDwc3Nub*){}
 };
 static int locked,on,off,failOn,failOff,hosts,action,notifications;
-static bool asyncAck;
+static bool asyncAck,hostFails,stopFails,noConfig;
 static uint64_t now;
 static bool property, powered;
 struct IOService {
@@ -40,7 +40,7 @@ struct IOService {
 };
 struct QcomDwc3Xdci { IOReturn cable(bool); };
 struct Parked {};
-bool gDeviceStackAllowed=true,gHostRoleActive,gRetimerReady,gDpModeActive,gRetimerPowered;
+bool gHostRoleActive,gRetimerReady,gDpModeActive,gRetimerPowered;
 unsigned gRetimerMode,gHostPortsSeen,gHostHubsSeen,gHostDevsSeen;
 IOLock *gPhyMuxLock;
 void IOLockLock(IOLock*) {CHECK(!locked);locked=1;}
@@ -53,8 +53,8 @@ void IOSleep(unsigned ms){CHECK(!locked);now+=ms;}
 bool retimerApplyModeLocked(unsigned,bool,bool){gRetimerPowered=false;return true;}
 void followOrientation(bool);
 void setCoreRole(int);
-void vbusOverride(bool){}
-void enterHost();
+void vbusOverride(bool value) {powered=value;}
+bool enterHost();
 void hostStats(){}
 """
 
@@ -63,6 +63,7 @@ TEST = r"""
 QcomDwc3Xdci ctrl;
 QcomDwc3Nub device,host;
 IOLock mutex;
+bool QcomDwc3Nub::terminate(int) {CHECK(!locked);return !stopFails;}
 
 void IOLockSleep(IOLock*,void*,int) {
     CHECK(locked);
@@ -77,8 +78,20 @@ void IOLockSleep(IOLock*,void*,int) {
 }
 int IOLockSleepDeadline(IOLock*,void*,uint64_t deadline,int) {
     CHECK(locked);
-    if(gRoleApplied==kRoleHost && gRoleWanted==kRoleHost)throw Parked{};
+    if(gRoleApplied==kRoleHost && !gRoleDirty)throw Parked{};
     CHECK(deadline>now);
+    if((action==7 || action==8) && gDeviceStopIssued && gDeviceBusOn) {
+        const int original=action;
+        action=0;
+        IOLockUnlock(gRoleLock);
+        CHECK(!hosts && gDeviceBusOn && !gDeviceStackAllowed);
+        CHECK(deviceBusPower(true)==kIOReturnNotReady);
+        CHECK(deviceBusPower(false)==kIOReturnSuccess);
+        if(original==8)wantRole(kRoleDevice);
+        IOLockLock(gRoleLock);
+        now+=15;
+        return 0;
+    }
     if(action==5){
         action=0;
         IOLockUnlock(gRoleLock);
@@ -102,22 +115,28 @@ void followOrientation(bool) {
 void setCoreRole(int role) {
     CHECK(!locked);
     if(action==6){action=0;wantRole(kRoleNone);}
-    if(gCoreRole!=role) {gCoreRole=role;gDeviceStackAllowed=role==kRoleDevice;}
+    CHECK(!gDeviceBusOn && !gDeviceResets);
+    gCoreRole=role;
 }
-void enterHost() {CHECK(!locked); ++hosts;gHostNub=&host;}
+bool enterHost() {
+    CHECK(!locked && !powered && !gDeviceResets && !gDeviceStackAllowed);
+    ++hosts;
+    if(hostFails)return false;
+    gHostNub=&host;gHostRoleActive=true;return true;
+}
 IOReturn QcomDwc3Xdci::cable(bool enable) {
     CHECK(!locked && on+off<16);
     if(enable) {
         ++on;
         if(action==1){action=0;wantRole(kRoleNone);}
         if(on<=failOn)return kIOReturnBusy;
+        if(!noConfig)CHECK(deviceBusPower(true)==kIOReturnSuccess);
     } else {
         ++off;
         if(action==2){action=0;wantRole(kRoleDevice);}
         if(off<=failOff)return kIOReturnBusy;
-        if(!asyncAck) ++native_usb_stats[13];
+        if(!asyncAck && !noConfig)CHECK(deviceBusPower(false)==kIOReturnSuccess);
     }
-    powered=enable;
     return kIOReturnSuccess;
 }
 void drive(int target){
@@ -128,6 +147,8 @@ void reset(){
     on=off=failOn=failOff=hosts=action=notifications=0;
     property=powered=asyncAck=false;
     gController=&ctrl;gDeviceNub=&device;gHostNub=nullptr;gRoleLock=&mutex;
+    gRoleDirty=gDeviceBusOn=gDeviceStopIssued=gWakeOnDeviceIdle=gHostRoleActive=false;
+    hostFails=stopFails=noConfig=false;gDeviceResets=0;
     gDeviceStackAllowed=true;gRoleWanted=gRoleApplied=kRoleNone;gCoreRole=kRoleDevice;now=0;
 }
 void show(const char *name){
@@ -163,7 +184,7 @@ int main() {
     reset();drive(kRoleDevice);failOff=100;notifications=100;drive(kRoleNone);
     CHECK(off==3 && !hosts && powered && property && gRoleApplied==kRoleDevice && now==300);
     drive(kRoleDevice);
-    CHECK(on==1 && off==3 && !hosts && powered && property);
+    CHECK(on==1 && off==6 && !hosts && powered && property);
     reset();failOn=1;action=3;drive(kRoleDevice);
     CHECK(on==1 && !off && !powered && !property && gRoleApplied==kRoleNone);
     reset();failOn=2;action=5;drive(kRoleDevice);
@@ -173,11 +194,51 @@ int main() {
     reset();action=1;drive(kRoleDevice); // Already accepted when the new request arrived.
     CHECK(on==1 && off==1 && !powered && !property && gRoleApplied==kRoleNone);
     reset();drive(kRoleDevice);action=2;failOff=1;drive(kRoleHost);
-    CHECK(on==1 && off==1 && !hosts && powered && property && gDeviceStackAllowed && gRoleApplied==kRoleDevice);
+    CHECK(on==2 && off==2 && !hosts && powered && property && gDeviceStackAllowed && gRoleApplied==kRoleDevice);
     reset();drive(kRoleDevice);asyncAck=true;drive(kRoleNone); // Accepted PM callback may be delayed.
-    CHECK(on==1 && off==1 && now==2000 && !powered && !property && gRoleApplied==kRoleNone);
-    reset();gController=nullptr;gDeviceNub=nullptr;drive(kRoleHost);
+    CHECK(on==1 && off==1 && now==2000 && powered && !property && gRoleApplied==kRoleDevice);
+    CHECK(gWakeOnDeviceIdle && gDeviceStopIssued && native_usb_stats[20]==kIOReturnTimeout);
+    CHECK(deviceBusPower(false)==kIOReturnSuccess);
+    drive(kRoleNone);
+    CHECK(now==2000 && !powered && !property && gRoleApplied==kRoleNone && off==1);
+    reset();gController=nullptr;gDeviceNub=nullptr;gDeviceStackAllowed=false;drive(kRoleHost);
     CHECK(hosts==1 && !on && !off && gRoleApplied==kRoleHost);  // host-only boot
+    reset();drive(kRoleDevice);wantRole(kRoleNone);drive(kRoleDevice);
+    CHECK(on==2 && off==1 && powered && property && gRoleApplied==kRoleDevice);
+    reset();drive(kRoleDevice);asyncAck=true;drive(kRoleHost);show("OFF pending");
+    CHECK(now==2000 && !hosts && powered && !property && gRoleApplied==kRoleDevice);
+    CHECK(gWakeOnDeviceIdle && gDeviceStopIssued && native_usb_stats[20]==kIOReturnTimeout);
+    drive(kRoleHost);CHECK(now==2000 && !hosts); // duplicate status cannot re-arm the timeout
+    CHECK(deviceBusPower(false)==kIOReturnSuccess);drive(kRoleHost);
+    CHECK(hosts==1 && !powered && !gDeviceStopIssued && gRoleApplied==kRoleHost && off==1);
+    CHECK(!beginDeviceReset() && deviceBusPower(true)==kIOReturnNotReady);
+    reset();drive(kRoleDevice);asyncAck=true;action=2;drive(kRoleHost);
+    CHECK(!hosts && powered && now==2000 && off==1 && gRoleWanted==kRoleDevice);
+    asyncAck=false;drive(kRoleNone);
+    CHECK(!hosts && !powered && now==2000 && off==2 && gRoleApplied==kRoleNone);
+    drive(kRoleDevice);CHECK(powered && on==2 && gRoleApplied==kRoleDevice);
+    reset();drive(kRoleDevice);asyncAck=true;action=7;drive(kRoleHost);
+    CHECK(now==15 && hosts==1 && !powered && gRoleApplied==kRoleHost);
+    reset();drive(kRoleDevice);asyncAck=true;action=8;drive(kRoleHost);
+    CHECK(now==15 && !hosts && powered && gRoleApplied==kRoleDevice && on==2 && off==1);
+    reset();drive(kRoleDevice);CHECK(beginDeviceReset());drive(kRoleHost);
+    CHECK(now==2000 && !hosts && !powered && gRoleApplied==kRoleDevice);
+    endDeviceReset();drive(kRoleHost);
+    CHECK(hosts==1 && off==1 && gRoleApplied==kRoleHost);
+    reset();hostFails=true;drive(kRoleHost);show("host rejected");
+    CHECK(!gHostNub && hosts==1 && gRoleApplied==kRoleNone && native_usb_stats[20]==kIOReturnNotReady);
+    drive(kRoleDevice);CHECK(powered && property && gRoleApplied==kRoleDevice);
+    reset();drive(kRoleHost);stopFails=true;drive(kRoleDevice);
+    CHECK(!powered && !on && gHostNub && gHostRoleActive && gRoleApplied==kRoleHost);
+    stopFails=false;wantRole(kRoleNone);drive(kRoleDevice);
+    CHECK(powered && !gHostNub && gRoleApplied==kRoleDevice);
+    reset();noConfig=true;drive(kRoleDevice);drive(kRoleHost);
+    CHECK(!now && !powered && hosts==1 && gRoleApplied==kRoleHost);
+    reset();CHECK(deviceBusPower(true)==kIOReturnSuccess);drive(kRoleHost);
+    CHECK(!now && !powered && hosts==1 && off==1);
+    reset();drive(kRoleDevice);asyncAck=true;native_usb_stats[13]=~0u;drive(kRoleHost);
+    CHECK(deviceBusPower(false)==kIOReturnSuccess);drive(kRoleHost);
+    CHECK(!native_usb_stats[13] && gRoleApplied==kRoleHost);
     std::puts("PASS sheng USB device power request, bounded retry and role changes");
     return 0;
 }
@@ -188,7 +249,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--top',type=Path,required=True)
     src=(parser.parse_args().top/'device/drivers/QcomDwc3/QcomDwc3.cpp').read_text(encoding='utf-8')
-    body=PREAMBLE+section(src,'QcomDwc3Xdci *gController;', '// What is known now')
+    body=PREAMBLE+section(src,'static IOLock *gRoleLock;', 'class QcomDwc3Xdci :')
+    body+=section(src,'QcomDwc3Xdci *gController;', '// What is known now')
     for name, end in [('leaveRole','void waitXhciCnrClear('), ('enterRole','void hostStats('),
                       ('roleThread','extern "C" void qcom_dwc3_vbus')]:
         start=src.rindex('\n',0,src.index(' '+name+'('))

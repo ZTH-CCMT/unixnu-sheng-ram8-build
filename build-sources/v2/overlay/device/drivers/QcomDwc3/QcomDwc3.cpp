@@ -665,8 +665,51 @@ public:
 };
 OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)
 
-// Whether the device stack may have the core: false while the core is in the host role or going there.
-static volatile bool gDeviceStackAllowed = true;
+// The PM queue accepts requests before XDCI actually changes VBUS. Serialize
+// just the device ownership and QSCRATCH writes, never a family or PHY call.
+static IOLock *gRoleLock;
+static bool gDeviceStackAllowed = true;
+static bool gDeviceBusOn, gRoleDirty, gWakeOnDeviceIdle;
+static unsigned gDeviceResets;
+static int gRoleWanted;
+static bool deviceIdleLocked() {return !gDeviceBusOn && !gDeviceResets;}
+static void signalDeviceIdleLocked() {
+    if (!deviceIdleLocked()) return;
+    if (gWakeOnDeviceIdle) {
+        gWakeOnDeviceIdle = false;
+        gRoleDirty = true;
+    }
+    IOLockWakeup(gRoleLock, &gRoleWanted, false);
+}
+static IOReturn deviceBusPower(bool on) {
+    IOLockLock(gRoleLock);
+    if (on && !__atomic_load_n(&gDeviceStackAllowed, __ATOMIC_ACQUIRE)) {
+        IOLockUnlock(gRoleLock);
+        return kIOReturnNotReady;
+    }
+    // A duplicate OFF after the handoff must not touch the host's registers.
+    if (on || gDeviceBusOn) vbusOverride(on);
+    gDeviceBusOn = on;
+    const unsigned slot = on ? 12u : 13u;
+    native_usb_stats[slot] = native_usb_stats[slot] + 1;
+    if (!on) signalDeviceIdleLocked();
+    IOLockUnlock(gRoleLock);
+    return kIOReturnSuccess;
+}
+static bool beginDeviceReset() {
+    IOLockLock(gRoleLock);
+    // stopDeviceController may need a reset before it can turn VBUS off.
+    const bool allowed = gDeviceBusOn || __atomic_load_n(&gDeviceStackAllowed, __ATOMIC_ACQUIRE);
+    if (allowed) ++gDeviceResets;
+    IOLockUnlock(gRoleLock);
+    return allowed;
+}
+static void endDeviceReset() {
+    IOLockLock(gRoleLock);
+    --gDeviceResets;
+    signalDeviceIdleLocked();
+    IOLockUnlock(gRoleLock);
+}
 class QcomDwc3Xdci : public AppleUSBXDCI {
     OSDeclareDefaultStructors(QcomDwc3Xdci)
     uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + 0x450))[offset / 4];}
@@ -685,17 +728,14 @@ public:
     bool XDCI_KEEP_CONFIGURATIONS() override {return false;}
     bool XDCI_TRANSPORT_ACTIVE() override {return true;}
     // The power the family asks for at each change, including when configd's description starts the stack: off while the host role has the core.
-    uint32_t XDCI_DESIRED_POWER() override {return gDeviceStackAllowed ? AppleUSBXDCI::XDCI_DESIRED_POWER() : 0;}
+    uint32_t XDCI_DESIRED_POWER() override {return __atomic_load_n(&gDeviceStackAllowed, __ATOMIC_ACQUIRE) ? AppleUSBXDCI::XDCI_DESIRED_POWER() : 0;}
     IOReturn XDCI_POWER_ON() override {
-        native_usb_stats[12] = native_usb_stats[12] + 1;
-        vbusOverride(true);
-        native_usb_stats[15] = read(0x70c);
-        return kIOReturnSuccess;
+        const IOReturn result = deviceBusPower(true);
+        if (result == kIOReturnSuccess) native_usb_stats[15] = read(0x70c);
+        return result;
     }
     IOReturn XDCI_POWER_OFF() override {
-        native_usb_stats[13] = native_usb_stats[13] + 1;
-        vbusOverride(false);
-        return kIOReturnSuccess;
+        return deviceBusPower(false);
     }
     // One event buffer and interrupter; the Linux driver has one as well. The scale and the periodic count are read in the reset.
     void XDCI_PARAMETERS() override {
@@ -703,6 +743,12 @@ public:
         fields[0] = 1; fields[1] = 0; fields[2] = 4; fields[3] = 4;
     }
     IOReturn XDCI_CONTROLLER_RESET() override {
+        if (!beginDeviceReset()) return kIOReturnNotReady;
+        const IOReturn result = resetDeviceController();
+        endDeviceReset();
+        return result;
+    }
+    IOReturn resetDeviceController() {
         const IOReturn result = AppleUSBXDCI::XDCI_CONTROLLER_RESET();
         native_usb_stats[14] = (uint32_t)result;
         if (result != kIOReturnSuccess) return result;
@@ -1222,8 +1268,8 @@ int gVbusOn = -1, gVbusApplied = -1;
 QcomUcsi gUcsi;
 // One role at a time, changed on one thread: the system's start and stop paths block, and the battery work loop reports the cable.
 enum Role {kRoleNone, kRoleDevice, kRoleHost};
-IOLock *gRoleLock;
-int gRoleWanted, gRoleApplied, gCoreRole = kRoleDevice;
+int gRoleApplied, gCoreRole = kRoleDevice;
+static bool gDeviceStopIssued; // Only the role thread submits and consumes a stop.
 uint32_t gRoleGeneration; // Protected by gRoleLock. Duplicate charger reports do not rearm retries.
 bool gForceHost;
 QcomDwc3Nub *gDeviceNub, *gHostNub;
@@ -1231,13 +1277,17 @@ QcomDwc3Xhci *gHost;
 void wantRole(int role) {
     if (!gRoleLock) return;
     IOLockLock(gRoleLock);
-    if (gRoleWanted != role) ++gRoleGeneration;
-    gRoleWanted = role;
-    IOLockWakeup(gRoleLock, &gRoleWanted, false);
+    if (gRoleWanted != role) {
+        ++gRoleGeneration;
+        gRoleWanted = role;
+        // Device -> unplug -> device still needs a real disconnect.
+        gRoleDirty = true;
+        IOLockWakeup(gRoleLock, &gRoleWanted, false);
+    }
     IOLockUnlock(gRoleLock);
 }
 // A successful PM request can complete asynchronously. Retry only an explicit refusal,
-// never a slow enumeration. Neither the PM callback nor the PHY operations may hold gRoleLock.
+// never a slow enumeration. Invoke the PM and PHY operations outside gRoleLock.
 bool roleCurrent(uint32_t generation, unsigned delayMs = 0) {
     IOLockLock(gRoleLock);
     if (delayMs) {
@@ -1295,25 +1345,51 @@ void forceHostThread(void *seconds, wait_result_t) {
 }
 bool leaveRole(int role, uint32_t generation) {
     if (role == kRoleDevice) {
+        // Close the gate before testing for idle. A controller without a
+        // configuration may never have raised VBUS and needs no OFF callback.
+        IOLockLock(gRoleLock);
+        __atomic_store_n(&gDeviceStackAllowed, false, __ATOMIC_RELEASE);
+        const bool retryStop = gWakeOnDeviceIdle;
+        IOLockUnlock(gRoleLock);
         IOService::getResourceService()->removeProperty("AppleUSBCableType");
-        // The family stops the bus through XDCI_POWER_OFF; with no description from configd yet the bus was never on and it does not come.
-        const uint32_t before = native_usb_stats[13];
-        if (!requestCable(false, generation)) {
+        if ((!gDeviceStopIssued || retryStop) && !requestCable(false, generation) && !gDeviceStopIssued) {
             // The device still owns the core. Do not route it to xHCI.
-            gDeviceStackAllowed = true;
+            __atomic_store_n(&gDeviceStackAllowed, true, __ATOMIC_RELEASE);
             IOService::getResourceService()->setProperty("AppleUSBCableType", "USBHost");
             return false;
         }
-        for (unsigned i = 0; i < 200 && native_usb_stats[13] == before; ++i) IOSleep(10);
+        gDeviceStopIssued = true;
+        uint64_t deadline;
+        clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
+        IOLockLock(gRoleLock);
+        while (!deviceIdleLocked() &&
+               IOLockSleepDeadline(gRoleLock, &gRoleWanted, deadline, THREAD_UNINT) != THREAD_TIMED_OUT) {}
+        const bool idle = deviceIdleLocked();
+        gWakeOnDeviceIdle = !idle;
+        // Coalesce changes that arrived during the wait. An OFF completion
+        // consumes the latest target. A new physical edge after timeout may
+        // resubmit a lost stop, but never authorizes an unconfirmed handoff.
+        if (!idle) gRoleDirty = false;
+        IOLockUnlock(gRoleLock);
+        if (!idle) {
+            // A late OFF/reset completion re-arms the worker without polling.
+            native_usb_stats[20] = (uint32_t)kIOReturnTimeout;
+            return false;
+        }
+        gDeviceStopIssued = false;
     } else if (role == kRoleHost && gHostNub) {
         // A removed PCI controller's path: the family stops its devices and the controller.
         __atomic_store_n(&gHostRoleActive, false, __ATOMIC_RELEASE);
-        gHostNub->terminate(kIOServiceSynchronous);
+        if (!gHostNub->terminate(kIOServiceSynchronous)) {
+            __atomic_store_n(&gHostRoleActive, true, __ATOMIC_RELEASE);
+            native_usb_stats[20] = (uint32_t)kIOReturnBusy;
+            return false;
+        }
+        QcomDwc3Nub::route(nullptr);
         gHostNub->PMstop();
         gHostNub->release();
         gHostNub = nullptr; gHost = nullptr;
         gHostPortsSeen = 0; gHostHubsSeen = 0; gHostDevsSeen = 0;
-        QcomDwc3Nub::route(nullptr);
     }
     return true;
 }
@@ -1435,7 +1511,6 @@ void setCoreRole(int role) {
         waitXhciCnrClear();
     }
     gCoreRole = role;
-    gDeviceStackAllowed = (role == kRoleDevice);
     __atomic_store_n(&gHostRoleActive, toHost, __ATOMIC_RELEASE);
     __atomic_store_n(&gCoreTransitioning, 0u, __ATOMIC_RELEASE);
 }
@@ -1567,7 +1642,7 @@ static void ensureHostTreePower(QcomDwc3Xhci *host) {
     if (clsPm) gHostClassPmForced += clsPm;
 }
 
-void enterHost() {
+bool enterHost() {
     applyDwc3HostQuirks(true);
     __atomic_store_n(&gHostRoleActive, true, __ATOMIC_RELEASE);
     QcomDwc3Nub *nub = OSTypeAlloc(QcomDwc3Nub);
@@ -1611,7 +1686,12 @@ void enterHost() {
     native_usb_stats[46] = (native_usb_stats[46] & 0xffff0000u) | (done ? 1u : 2u);
     OSSafeReleaseNULL(ranges); OSSafeReleaseNULL(range); OSSafeReleaseNULL(zero);
     if (done) gHostNub = nub;
-    else if (nub) {QcomDwc3Nub::route(nullptr); nub->terminate(kIOServiceSynchronous); nub->PMstop(); nub->release();}
+    else {
+        __atomic_store_n(&gHostRoleActive, false, __ATOMIC_RELEASE);
+        QcomDwc3Nub::route(nullptr);
+        if (nub) {nub->terminate(kIOServiceSynchronous); nub->PMstop(); nub->release();}
+    }
+    return done;
 }
 bool enterRole(int role, uint32_t generation) {
     if (role == kRoleNone) {
@@ -1630,13 +1710,17 @@ bool enterRole(int role, uint32_t generation) {
     if (!roleCurrent(generation)) return false;
     if (role == kRoleHost) {
         vbusOverride(false);
-        enterHost();
+        if (!enterHost()) {
+            native_usb_stats[20] = (uint32_t)kIOReturnNotReady;
+            return false;
+        }
     } else {
         if (!gController || !gDeviceNub) {
             native_usb_stats[20] = (uint32_t)kIOReturnNotReady;
             return false;
         }
         QcomDwc3Nub::route(gDeviceNub);
+        __atomic_store_n(&gDeviceStackAllowed, true, __ATOMIC_RELEASE);
         // A USB host on the cable: lockdownd's launch event, then the family goes on the bus when configd's description arrives.
         IOService::getResourceService()->setProperty("AppleUSBCableType", "USBHost");
         if (!requestCable(true, generation)) {
@@ -1670,11 +1754,9 @@ void hostStats() {
     OSSafeReleaseNULL(devices); OSSafeReleaseNULL(match);
 }
 void roleThread(void *, wait_result_t) {
-    bool failed = false;
-    uint32_t generation = 0;
     for (;;) {
         IOLockLock(gRoleLock);
-        while (gRoleWanted == gRoleApplied || (failed && generation == gRoleGeneration)) {
+        while (!gRoleDirty) {
             if (gRoleApplied != kRoleHost) IOLockSleep(gRoleLock, &gRoleWanted, THREAD_UNINT);
             else {
                 uint64_t deadline;
@@ -1686,20 +1768,23 @@ void roleThread(void *, wait_result_t) {
             }
         }
         int role = gRoleWanted;
-        generation = gRoleGeneration;
+        uint32_t generation = gRoleGeneration;
+        gRoleDirty = false;
+        // The family can power up during start(), before the first cable report.
+        if (gRoleApplied == kRoleNone && gController && gCoreRole == kRoleDevice && role != kRoleDevice) {
+            __atomic_store_n(&gDeviceStackAllowed, false, __ATOMIC_RELEASE);
+            if (!deviceIdleLocked() || gDeviceStopIssued) gRoleApplied = kRoleDevice;
+        }
         IOLockUnlock(gRoleLock);
-        if (role == kRoleHost) gDeviceStackAllowed = false;
-        failed = !leaveRole(gRoleApplied, generation);
-        if (!failed) {
+        if (leaveRole(gRoleApplied, generation)) {
             gRoleApplied = kRoleNone;
             // A completed stop may have slept through another cable event.
             IOLockLock(gRoleLock);
             role = gRoleWanted;
             generation = gRoleGeneration;
+            gRoleDirty = false;
             IOLockUnlock(gRoleLock);
-            if (gCoreRole == kRoleDevice) gDeviceStackAllowed = role != kRoleHost;
-            failed = !enterRole(role, generation);
-            if (!failed) gRoleApplied = role;
+            if (enterRole(role, generation)) gRoleApplied = role;
             else enterRole(kRoleNone, generation);
         }
         IOLockLock(gRoleLock);
@@ -1825,7 +1910,7 @@ extern "C" void qcom_dwc3_publish(void) {
         if (gUsbHostOnly) {
             // usb-host-only=1, for bring-up: the host role from boot, without the device controller.
             stage(10);
-            gDeviceStackAllowed = false;
+            __atomic_store_n(&gDeviceStackAllowed, false, __ATOMIC_RELEASE);
             gCoreRole = kRoleNone;
             gRoleApplied = kRoleNone;
             gForceHost = true;
