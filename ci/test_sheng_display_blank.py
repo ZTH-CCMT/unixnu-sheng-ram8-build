@@ -245,12 +245,45 @@ CASE = r"""
     OSObject *empty[4]={};
     uint32_t rects[4][4]={};
     auto req=makeMlReq(empty,rects,rects,0x8000000fu,0,0xff000000u,3048,2032);
-    IOMemoryDescriptor B(0x950000000ull,bootBuf.size());
-    FakeSurface bright(&B,3048,2032,stride,bootBuf.size(),0x42475241U,0);
+    const bool fp16=c=="halfPresent" || c=="halfReject" || c=="halfRoute";
+    const uint32_t pitch=fp16?24576u:stride;
+    IOMemoryDescriptor B(0x950000000ull,pitch*2032u);
+    FakeSurface bright(&B,3048,2032,pitch,pitch*2032u,fp16?0x52476841U:0x42475241U,0);
     OSObject *pages[4]={&bright};
     uint32_t full[4][4]={{0,0,3048,2032}};
     auto next=(c=="solid" || c=="wakePrepare") ? makeMlReq(empty,rects,rects,0x8000000fu,0,0xff778899u,3048,2032)
                           : makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
+    if(fp16) {
+        d.directPagesCap=native_dpu::kMaxSlotPages;
+        state.fp16Enabled=true;
+        static unsigned attempts=0;
+        if(c=="halfReject")hooked.presentWithBackground=[](void*,const native_dpu::LayerDesc*,uint32_t,uint32_t,bool,uint64_t*){++attempts;return false;};
+        if(c=="halfRoute")hooked.canScanout=[](void*,const native_dpu::LayerDesc*,uint32_t){return false;};
+        for(unsigned frame=0;frame<8;++frame) {
+            auto visible=next;
+            bool valid=d.validateSwapMultiLayer(&visible);
+            if(c=="halfRoute") {assert(!valid);continue;}
+            assert(valid);
+            d.place(&visible);
+            assert(d.kickOnceMultiLayer(&visible));
+            if(c=="halfReject") {
+                assert(!d.latchRequest && !d.pendingSwapRequest() && d.completions==frame+1);
+                assert(d.shownSlot==oldSlot && d.isSlotPinned(oldSlot));
+            } else {
+                assert(d.latchRequest==&visible);
+                ++mock.mdp[0x350ac];mock.mdp[flushReg]=0;gNowUs+=8000;
+                d.latchTick();
+                assert(d.shownSlot!=oldSlot && d.shownSlot>=0 && d.completions==1);
+                break;
+            }
+        }
+        assert(native_legacy_formats[2]==(c=="halfPresent"?1u:8u));
+        if(c=="halfRoute")assert(native_legacy_swapstat[0]==0);
+        if(c=="halfReject")assert(attempts==8);
+        assert(native_legacy_direct[7]==0 && native_legacy_swapstat[7]==0);
+        assert(native_legacy_formats[7]==0 && native_legacy_formats[9]==0);
+        return 0;
+    }
     const bool directABC=c=="visibleCancel" || pressure;
     if(directABC)req=next;
     assert(d.validateSwapMultiLayer(&req));
@@ -721,7 +754,7 @@ def main():
              'lostCancel', 'brightCancel', 'lateBright', 'brightAck', 'pmCancel',
              'visibleCancel', 'brightCancelBlack', 'wakeTimeout', 'wakePrepare', 'wakeRetry',
              'wakeCancel', 'wakePM', 'wakeBlack', 'wakeExhaust', 'pmBlocked', 'pmAtLatch',
-             'slotPressure', 'cancelRestore', 'blankPressure')
+             'slotPressure', 'cancelRestore', 'blankPressure', 'halfPresent', 'halfReject', 'halfRoute')
     with tempfile.TemporaryDirectory(prefix='sheng-black-') as folder:
         src = Path(folder) / 'black.cpp'
         exe = src.with_suffix('.exe' if os.name == 'nt' else '')

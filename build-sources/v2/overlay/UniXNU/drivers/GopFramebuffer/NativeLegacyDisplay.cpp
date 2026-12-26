@@ -3238,7 +3238,6 @@ public:
             }
         }
         mlReleaseReservations();
-        native_legacy_direct[7]=native_legacy_direct[7]+1;
         // Only copy an identified linear surface after its producer fence,
         // and only while the boot framebuffer is already on screen. Never
         // replace an active multilayer scanout with an unconfirmed boot flip.
@@ -3396,7 +3395,6 @@ public:
                 if(gopDirectPipeline)tryStageNext();
                 return;
             }
-            native_legacy_direct[7]=native_legacy_direct[7]+1;
         }
         if(!ml && !nativeFull && directOn && fenceTimer && !latchRequest) {
             if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
@@ -3442,6 +3440,7 @@ public:
             __asm__ volatile("dsb sy" ::: "memory");
             {uint64_t copyEnd;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}
             shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(half?9:8);obsPath(half?5:4);
+            native_legacy_direct[7]=native_legacy_direct[7]+1;
             native_legacy_transfer_observed(kIOReturnSuccess,request,length);
             finishTransfer(request,false,mach_absolute_time());
             return;
@@ -3456,6 +3455,7 @@ public:
             __asm__ volatile("dsb sy" ::: "memory");
             {uint64_t copyEnd;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}
             shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(9);
+            native_legacy_direct[7]=native_legacy_direct[7]+1;
             obsPath(5);
             native_legacy_transfer_observed(kIOReturnSuccess,request,length);
             finishTransfer(request,false,mach_absolute_time());
@@ -3498,6 +3498,7 @@ public:
         __asm__ volatile("dsb sy" ::: "memory");
         {uint64_t copyEnd;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,stored);}
         OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);
+        native_legacy_direct[7]=native_legacy_direct[7]+1;
         native_legacy_transfer_observed(kIOReturnSuccess,request,length);
         finishTransfer(request,false,mach_absolute_time());
     }
@@ -3506,6 +3507,9 @@ public:
         const OriginalLegacySwapRequest *request=gpuRequest;
         if(!request)return;
         gpuRequest=nullptr;
+        // "copied" counts completed transfers. A rejected direct present,
+        // an accepted GPU offer, or returning a dropped frame is not a copy.
+        if(status==0)native_legacy_direct[7]=native_legacy_direct[7]+1;
         if(gpuRetired) {
             // The swap retired when the client took it; its copy ending only releases the next frame. A failed copy loses this frame
             // (the next one takes the CPU copy).
