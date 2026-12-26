@@ -191,6 +191,12 @@
       "path": "scripts/check-sheng-dp-host.py",
       "sha256": "947526d3d8376dcd75ccbfe0e879e8d10f31a585ed27b8b1e18ecaec072f960a",
       "before_sha256": "a815a183b382165d1b0113deaa79b49beba289ba26266899775462fb473e70d9"
+    },
+    "device/scripts/build-adreno740-kits.py": {
+      "repository": "device",
+      "path": "scripts/build-adreno740-kits.py",
+      "sha256": "96d70726396a0308da0e6011f959ffdceea32456ee39ceef13c1a5431b4609fa",
+      "before_sha256": "47e4e4b481d7c206bf20b914744f726619454580443272fd5d8089d73bf121a8"
     }
   }
 }
