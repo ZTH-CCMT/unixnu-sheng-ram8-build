@@ -55,7 +55,9 @@ struct IOMobileFramebufferLegacy {
         ++completions;
     }
     void append(OriginalLegacySwapRequest *prev,OriginalLegacySwapRequest *req) {
-        assert(pendingSwapRequest()==prev);
+        const auto *last=pendingSwapRequest();
+        while(queuedAfter(last))last=queuedAfter(last);
+        assert(last && last==prev);
         const void *back=prev->raw+@NEXT@, *tail=req->raw+@NEXT@;
         memcpy(prev->raw+@NEXT@,&req,8);
         memcpy(self+@TAIL@,&tail,8);
@@ -75,7 +77,7 @@ struct IOMobileFramebufferLegacy {
     return family, R
 
 
-def driver_harness(gop, source, fields):
+def driver_harness(gop, source, fields, probe):
     script = (gop / 'Test/check-multilayer.py').read_text(encoding='utf-8')
     test = next(ast.literal_eval(n.value) for n in ast.parse(script).body
                 if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
@@ -91,6 +93,23 @@ def driver_harness(gop, source, fields):
 static unsigned standby=0, wakeCount=0, waitCount=0;
 static bool asleep=false;
 void sheng_display_standby_notify(bool on) { if(on)++standby;else ++wakeCount; }
+""")
+    # Run the board's real validation policy and confirmed-frame callback.
+    # Only the physical backlight service is replaced with an event sink.
+    confirm = extract(probe, 'void native_legacy_panel_confirmed(bool on) {', '\n}') + '\n}'
+    policy = extract(probe, '    const enum lid_display_state display=lid_display_from_swap(', '\n}')
+    helpers = helpers.replace(extract(helpers, 'static void native_legacy_swap_validation_observed(', '\n'), """
+#include "LidClamshell.h"
+static lid_display_state lastDisplay=LidDisplaySame;
+static unsigned backlightOff=0,backlightOn=0;
+static void (*sheng_backlight_display)(bool)=[](bool on) {
+    if(on)++backlightOn;else ++backlightOff;
+};
+""" + confirm + """
+static void native_legacy_swap_validation_observed(bool accepted,unsigned reason,const void *,const void *) {
+""" + policy + """
+    lastDisplay=display;
+}
 """)
     helpers = helpers.replace('static bool PE_parse_boot_argn(const char *, void *out, int len) {', '''
 static unsigned halfMode, halfQueries;
@@ -323,7 +342,8 @@ CASE = r"""
         }
         return 0;
     }
-    auto next=(c=="solid" || c=="wakePrepare") ? makeMlReq(empty,rects,rects,0x8000000fu,0,0xff778899u,3048,2032)
+    auto next=(c=="solid" || c=="wakePrepare" || c=="solidRetry" || c=="solidPm")
+                          ? makeMlReq(empty,rects,rects,0x8000000fu,0,0xff778899u,3048,2032)
                           : makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
     if(fp16) {
         d.directPagesCap=native_dpu::kMaxSlotPages;
@@ -457,9 +477,102 @@ CASE = r"""
     const auto preIO=mmio;
     assert(d.kickOnceMultiLayer(&req));
     show("submit");
+    assert(!backlightOff); // neither validation nor submitting FLUSH means black is visible
     assert(waitCount==unsigned(directABC) && gReleaseEvents==eventBase && !standby);
+    if(c=="queueFull") {
+        // Keep the first FLUSH pending, then fill every remaining plan.
+        constexpr unsigned capacity=Display::MultiLayerState::kPlanSlots;
+        std::vector<OriginalLegacySwapRequest> queued(capacity-1u);
+        auto *last=&req;
+        for(unsigned i=0;i<queued.size();++i) {
+            ++gNowUs;
+            const uint32_t bg=i+1==queued.size()?0xff000000u:0xff448800u+i;
+            queued[i]=makeMlReq(empty,rects,rects,0x8000000fu,0,bg,3048,2032);
+            assert(d.validateSwapMultiLayer(&queued[i]));
+            d.append(last,&queued[i]);last=&queued[i];
+        }
+        assert(d.validatedCount()==capacity && state.wantedBlack==last);
+        const auto wakes=wakeCount;
+        assert(!d.validateSwapMultiLayer(&next));
+        assert(wakeCount==wakes && state.wantedBlack==last && !state.valLayerState[0].active);
+        assert(d.validatedCount()==capacity && !d.mlIsValidated(&next));
+        d.autoKick=true;
+        for(unsigned i=0;i<capacity;++i) {
+            assert(d.mlIsValidated(d.pendingSwapRequest()) && d.latchRequest==d.pendingSwapRequest());
+            tick(true,true);
+            assert(d.completions==i+1u);
+        }
+        assert(!d.pendingSwapRequest() && !d.validatedCount() && gPanelBlanked);
+        enqueue(next);tick(true,true);
+        assert(d.completions==capacity+1u && !gPanelBlanked && d.shownSlot==8);
+        return 0;
+    }
+    if(c=="presentRetry" || c=="solidRetry" || c=="routeRetry" || c=="presentExhaust" ||
+       c=="pmDuringWake" || c=="solidPm") {
+        assert(lastDisplay==LidDisplayOff);
+        tick(true,true);
+        assert(gPanelBlanked && gDpu9.blanked && d.completions==1 && backlightOff==1);
+        assert(d.validateSwapMultiLayer(&next) && lastDisplay==LidDisplayOn && backlightOn==1);
+        d.place(&next);
+        d.autoKick=true;
+        if(c=="pmDuringWake" || c=="solidPm") {
+            assert(d.kickOnceMultiLayer(&next) && d.latchRequest==&next);
+            assert(d.setPowerState(0,nullptr)==kIOReturnSuccess && state.pmOff);
+            // FLUSH stalls past the standby debounce and the worker sleeps.
+            for(unsigned i=0;i<70;++i)tick(false,false);
+            asleep=true;
+            const auto before=mmio, wakes=wakeCount;
+            tick(false,false);
+            assert(d.setPowerState(1,nullptr)==kIOReturnSuccess && !state.pmOff);
+            assert(wakeCount==wakes+1u && mmio==before && d.latchRequest==&next);
+            checkTouch(false);
+            asleep=false;
+        } else {
+            // Refuse at execution after validation succeeded. No second
+            // bright swap, input event or manual kick may rescue this frame.
+            static unsigned rejected=0;
+            if(c=="routeRetry")
+                hooked.canScanout=[](void*,const native_dpu::LayerDesc*,uint32_t){++rejected;return false;};
+            else hooked.presentWithBackground=[](void*,const native_dpu::LayerDesc*,uint32_t,uint32_t,bool,uint64_t*){
+                ++rejected;return false;
+            };
+            assert(d.kickOnceMultiLayer(&next));
+            const bool exhaust=c=="presentExhaust";
+            for(unsigned i=0;i<(exhaust?3u:1u);++i) {
+                assert(rejected==i+1u && state.wakeRetryPending && state.wakeRetryRequest==&next);
+                assert(d.latchTimer->us==(8000u<<(2u*i)) && d.pendingSwapRequest()==&next);
+                assert(!d.latchRequest && d.completions==1 && gPanelBlanked && gDpu9.blanked);
+                assert(!state.reservedSlotMask && !ops->scanoutBusy(ops->context,B.basePa));
+                checkTouch(false);
+                if(!exhaust)hooked=*ops;
+                gNowUs+=d.latchTimer->us;
+                d.latchTick();
+            }
+            if(exhaust) {
+                for(unsigned i=0;i<10;++i)tick(true,true);
+                assert(rejected==4 && d.completions==2 && !d.transferred && !d.pendingSwapRequest());
+                assert(!state.wakeRetryRequest && !state.wakeRetryPending && !d.latchRequest && gPanelBlanked);
+                checkTouch(false);
+                hooked=*ops;
+                auto fresh=makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
+                enqueue(fresh);tick(true,true);
+                assert(d.completions==3 && !gPanelBlanked && d.shownSlot==8);
+                return 0;
+            }
+        }
+        assert(d.latchRequest==&next && gPanelBlanked && d.completions==1);
+        assert(backlightOn==1 && backlightOff==1);
+        checkTouch(false);
+        tick(true,true);
+        assert(backlightOn==2 && backlightOff==1);
+        assert(!d.pendingSwapRequest() && !d.latchRequest && !state.wakeRetryRequest && d.completions==2);
+        assert(!gDpu9.blanked && !gPanelBlanked && d.shownSlot==((c=="solidRetry" || c=="solidPm")?-1:8));
+        checkTouch(true);
+        return 0;
+    }
     if(c=="reject" || c=="sleep") {
         checkTouch(true);
+        assert(!backlightOff);
         assert(!mock.mdp[flushReg] && mmio==preIO && !standby);
         assert(d.isSlotPinned(oldSlot) && ops->scanoutBusy(ops->context,pa));
         assert(!d.pendingSwapRequest() && !d.latchRequest && !d.transferred && d.completions==1);
@@ -652,6 +765,7 @@ CASE = r"""
     assert(gReleaseEvents==eventBase && !standby);
     if(c=="cancel") {
         cancel();show("cancelled");
+        assert(!backlightOff);
         checkTouch(true);
         assert(!d.latchRequest && !d.completions && !standby && !d.transferred && !d.validatedCount());
         assert(d.isSlotPinned(oldSlot) && ops->scanoutBusy(ops->context,pa));
@@ -790,6 +904,7 @@ CASE = r"""
     mock.mdp[flushReg]=0;
     gNowUs+=8000;
     d.latchTick(); show("flush-clear");
+    assert(!backlightOff);
     assert(gReleaseEvents==eventBase && !standby);
     bad=bad || !d.isSlotPinned(oldSlot) || d.completions || d.scanReturn.back(&A);
     if(c=="midSleep") {
@@ -826,6 +941,7 @@ CASE = r"""
     assert(gReleaseEvents==eventBase+1u);
     if(bad)return 1;
     const bool quick=c=="quick" || c=="solid";
+    assert(backlightOff==unsigned(!quick));
     checkTouch(quick);
     if(d.completions!=1 || !d.scanReturn.back(&A) || d.isSlotPinned(oldSlot) || d.pendingSwapRequest()!=(quick?&next:nullptr) ||
        ops->scanoutBusy(ops->context,pa) || standby!=unsigned(!quick) || native_legacy_scan_return[2])return 2;
@@ -856,7 +972,8 @@ def get_source(top, overlay):
             raise ValueError('MMIO fixture changed')
         head = head.replace(signature, signature + '++mmio;')
     family, fields = family_harness(top / 'device/scripts')
-    helpers, methods = driver_harness(top / 'UniXNU/drivers/GopFramebuffer', code, fields)
+    helpers, methods = driver_harness(top / 'UniXNU/drivers/GopFramebuffer', code, fields,
+                                      read('device/package/LegacyDisplayProbe.cpp'))
     # Use distinct host-only names for functions declared weak_import in
     # ShengDisplayStandby.h. Do not redefine those symbols on Darwin.
     aliases = ''.join(f'#define {name} host_{name}\n' for name in (
@@ -881,7 +998,8 @@ def main():
              'visibleCancel', 'brightCancelBlack', 'wakeTimeout', 'wakePrepare', 'wakeRetry',
              'wakeCancel', 'wakePM', 'wakeBlack', 'wakeExhaust', 'pmBlocked', 'pmAtLatch',
              'slotPressure', 'cancelRestore', 'blankPressure', 'halfPresent', 'halfLinear', 'halfDefault',
-             'halfReject', 'halfRoute', 'blockRows', 'blockPlane', 'rowControls')
+             'halfReject', 'halfRoute', 'blockRows', 'blockPlane', 'rowControls',
+             'queueFull', 'presentRetry', 'solidRetry', 'routeRetry', 'presentExhaust', 'pmDuringWake', 'solidPm')
     with tempfile.TemporaryDirectory(prefix='sheng-black-') as folder:
         src = Path(folder) / 'black.cpp'
         exe = src.with_suffix('.exe' if os.name == 'nt' else '')

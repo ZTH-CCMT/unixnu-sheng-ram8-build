@@ -273,6 +273,9 @@ extern "C" unsigned native_legacy_prepare_report(char *out,unsigned cap) {
     return at;
 }
 extern "C" void sheng_backlight_display(bool on) __attribute__((weak_import));   // AppleARMBacklight.cpp
+void native_legacy_panel_confirmed(bool on) {
+    if(sheng_backlight_display)sheng_backlight_display(on);
+}
 void native_legacy_swap_validation_observed(bool accepted,unsigned reason,const void *request,const void *surface) {
     if(accepted)native_legacy_swap_stage(0);
     if(accepted)native_legacy_swap_accepted_count=native_legacy_swap_accepted_count+1;
@@ -282,7 +285,9 @@ void native_legacy_swap_validation_observed(bool accepted,unsigned reason,const 
     native_legacy_swap_request=(uintptr_t)request;native_legacy_swap_surface=(uintptr_t)surface;
     native_legacy_swap_validation_checkpoint(accepted,reason,request,surface);
     const enum lid_display_state display=lid_display_from_swap(accepted,reason);
-    if(display!=LidDisplaySame && sheng_backlight_display)sheng_backlight_display(display==LidDisplayOn);
+    // Arm the wake timer early. A validated blank can still fail or be
+    // cancelled. Only a confirmed latch or a completed black fill turns off.
+    if(display==LidDisplayOn)native_legacy_panel_confirmed(true);
 }
 // Time of the pixel copy into the scanout buffer (counter ticks): swaps completed, last/maximum/sum, for the banner.
 volatile uint64_t native_legacy_copy_n,native_legacy_copy_last,native_legacy_copy_max,native_legacy_copy_sum,native_legacy_copy_bytes_last,native_legacy_copy_bytes_sum;

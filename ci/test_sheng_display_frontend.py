@@ -23,6 +23,33 @@ def section(text, begin, end):
 # Force canScanout/present and mapping failures in both the low slots and the
 # high slots in the DP-safe mask, with and without an existing direct page.
 SLOT_CASES = r"""
+    // A padded allocation can fit both the 16-line pitch and all linear
+    // rows. NativeAdrenoMetalV2 still writes row 1 at +256, not +4096.
+    for(unsigned bytes : {1024u, 16384u, 32768u}) {
+        gB={};
+        Display x{};
+        x.bootMapping=&bootMap;
+        Display::MultiLayerState st{};
+        x.ml=&st;
+        st.planLock=&lock;
+        st.maxLayers=4;
+        st.slotMask=1u;
+        for(unsigned j=0;j<4;++j) st.shownSlots[j]=st.pendingSlots[j]=st.stagedSlots[j]=-1;
+        IOMemoryDescriptor m(0x91000000ULL,bytes);
+        FakeSurface s(&m,64,4,4096,bytes,0x26424741u,0);
+        assert(nativeSurfaceStride(&s,true)==256u);
+        OSObject *ss[4]={&s};
+        uint32_t rects[4][4]={{0,0,64,4}};
+        auto req=makeMlReq(ss,rects,rects,0x8000000fu,0,0);
+        assert(x.validateSwapMultiLayer(&req));
+        assert(x.kickOnceMultiLayer(&req) && x.latchRequest==&req);
+        assert(gB.presentCalls==1 && st.nextLayerState[0].stride==256u);
+        s.stride=256;
+        assert(nativeSurfaceStride(&s)==256u);
+        s.stride=257*16;  // Metal can shadow an unaligned row, the DPU cannot scan it.
+        if(bytes>=257*4) assert(nativeSurfaceStride(&s)==0u);
+    }
+    std::puts("PASS non-planar &BGA pitch through validation and presentation for 3 allocation sizes");
     for(unsigned slot : {11u,8u,3u,0u}) for(bool boot : {true,false})
     for(bool bypass : {false,true}) for(unsigned mode=0;mode<6;++mode) {
         gB={};
@@ -121,6 +148,8 @@ def slots(src, sources):
     methods += "\n    bool wouldUseLegacyDirect(bool nativeFull, bool half) {\n"
     methods += legacy_guard + " return true; } return false;\n    }\n"
     for before, after in [
+        (section(harness, "static uint64_t nativeSurfaceStride(", "\n"),
+         section(src, "static inline uint64_t nativeSurfaceStride(", "static inline uint8_t nativeReadSurfaceTransfer(")),
         ("struct Timer { void cancelTimeout()", "struct Timer { void setTimeoutUS(unsigned) {} void cancelTimeout()"),
         ("    void armLatchTimer(bool)", "    void kickSwapQueue() {}\n    void armLatchTimer(bool)"),
         ("static void native_legacy_frame_observed(", "[[maybe_unused]] static void native_legacy_frame_observed("),
