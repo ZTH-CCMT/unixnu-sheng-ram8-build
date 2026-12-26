@@ -44,7 +44,11 @@ bool gHostRoleActive,gRetimerReady,gDpModeActive,gRetimerPowered;
 unsigned gRetimerMode,gHostPortsSeen,gHostHubsSeen,gHostDevsSeen;
 IOLock *gPhyMuxLock;
 void IOLockLock(IOLock*) {CHECK(!locked);locked=1;}
-void IOLockUnlock(IOLock*) {CHECK(locked);locked=0;}
+static void (*afterUnlock)();
+void IOLockUnlock(IOLock*) {
+    CHECK(locked);locked=0;
+    if(afterUnlock){auto run=afterUnlock;afterUnlock=nullptr;run();}
+}
 void IOLockWakeup(IOLock*,void*,bool){CHECK(locked);}
 void IOLockSleep(IOLock*,void*,int);
 int IOLockSleepDeadline(IOLock*,void*,uint64_t,int);
@@ -69,6 +73,15 @@ bool QcomDwc3Nub::terminate(int) {CHECK(!locked);return !stopFails;}
 
 void IOLockSleep(IOLock*,void*,int) {
     CHECK(locked);
+    if(action==11 && gWakeOnDeviceIdle) {
+        // Keep the same worker stack alive over the late PM callback.
+        action=0;
+        IOLockUnlock(gRoleLock);
+        CHECK(gDeviceStopIssued && powered && on==3 && off==1);
+        CHECK(deviceBusPower(false)==kIOReturnSuccess);
+        IOLockLock(gRoleLock);
+        return;
+    }
     if(notifications>0) {
         --notifications;
         IOLockUnlock(gRoleLock);
@@ -132,6 +145,10 @@ IOReturn QcomDwc3Xdci::cable(bool enable) {
     if(enable) {
         ++on;
         if(action==1){action=0;wantRole(kRoleNone);}
+        if(action==9 || action==10){
+            action=action==10?11:0;
+            CHECK(deviceBusPower(true)==kIOReturnSuccess);
+        }
         if(on<=failOn)return kIOReturnBusy;
         if(!noConfig)CHECK(deviceBusPower(true)==kIOReturnSuccess);
     } else {
@@ -142,9 +159,11 @@ IOReturn QcomDwc3Xdci::cable(bool enable) {
     }
     return kIOReturnSuccess;
 }
-void drive(int target){
+void drive(int target,void (*change)()=nullptr){
     wantRole(target);
+    afterUnlock=change;
     try {roleThread(nullptr,0);} catch(Parked&){CHECK(locked);locked=0;}
+    CHECK(!afterUnlock);
 }
 void reset(){
     on=off=failOn=failOff=hosts=action=notifications=0;
@@ -153,6 +172,7 @@ void reset(){
     gRoleDirty=gDeviceBusOn=gDeviceStopIssued=gWakeOnDeviceIdle=gHostRoleActive=false;
     hostFails=stopFails=noConfig=false;gDeviceResets=0;
     gDeviceStackAllowed=true;gRoleWanted=gRoleApplied=kRoleNone;gCoreRole=kRoleDevice;now=0;
+    gRoleGeneration=0;
 }
 void show(const char *name){
    std::printf("%s on=%d off=%d host=%d power=%d property=%d wanted=%d applied=%d waited=%llu ms\n",
@@ -242,6 +262,47 @@ int main() {
     reset();drive(kRoleDevice);asyncAck=true;native_usb_stats[13]=~0u;drive(kRoleHost);
     CHECK(deviceBusPower(false)==kIOReturnSuccess);drive(kRoleHost);
     CHECK(!native_usb_stats[13] && gRoleApplied==kRoleHost);
+    // The family can raise VBUS or start a reset before the first cable report.
+    // Deliver a new target just after the worker consumes the device request.
+    for(int active=0;active<2;++active) {
+        reset();
+        if(active)CHECK(deviceBusPower(true)==kIOReturnSuccess);
+        drive(kRoleDevice,[]{wantRole(kRoleHost);});
+        CHECK(hosts==1 && !on && off==active && !powered && !gDeviceStackAllowed && gRoleApplied==kRoleHost);
+        reset();
+        if(active)CHECK(deviceBusPower(true)==kIOReturnSuccess);
+        drive(kRoleDevice,[]{wantRole(kRoleNone);});
+        CHECK(!hosts && !on && off==active && !powered && !gDeviceStackAllowed && gRoleApplied==kRoleNone);
+        reset();
+        if(active)CHECK(deviceBusPower(true)==kIOReturnSuccess);
+        drive(kRoleNone);   // first report explicitly says no cable
+        CHECK(off==active && !powered && !gDeviceStackAllowed && !property);
+        CHECK(deviceBusPower(true)==kIOReturnNotReady);
+        drive(kRoleDevice);
+        CHECK(on==1 && powered && property && gRoleApplied==kRoleDevice);
+    }
+    reset();CHECK(beginDeviceReset());
+    drive(kRoleDevice,[]{wantRole(kRoleHost);});
+    CHECK(!hosts && gWakeOnDeviceIdle && gDeviceStopIssued && !gDeviceStackAllowed);
+    endDeviceReset();drive(kRoleHost);
+    CHECK(hosts==1 && off==1 && !powered && !gDeviceStackAllowed);
+    reset();failOn=100;drive(kRoleDevice);
+    CHECK(on==3 && !off && !gDeviceStackAllowed && !property && !powered);
+    CHECK(deviceBusPower(true)==kIOReturnNotReady && !beginDeviceReset());
+    reset();failOn=100;action=9;drive(kRoleDevice);
+    CHECK(on==3 && off==1 && !gDeviceStackAllowed && !property && !powered && gRoleApplied==kRoleNone);
+    CHECK(native_usb_stats[20]==kIOReturnBusy);
+    reset();failOn=100;action=9;asyncAck=true;drive(kRoleDevice);
+    CHECK(on==3 && off==1 && gDeviceStopIssued && powered && gWakeOnDeviceIdle && !gDeviceStackAllowed);
+    CHECK(deviceBusPower(false)==kIOReturnSuccess);
+    asyncAck=false;failOn=0;drive(kRoleHost);
+    CHECK(hosts==1 && off==1 && !powered && !gDeviceStackAllowed);
+    reset();failOn=100;action=10;asyncAck=true;notifications=100;drive(kRoleDevice);
+    CHECK(!action && !gDeviceStopIssued && !gWakeOnDeviceIdle);
+    CHECK(on==3 && off==1 && !powered && !property && !gDeviceStackAllowed && gRoleApplied==kRoleNone);
+    failOn=0;drive(kRoleNone);drive(kRoleDevice);
+    CHECK(on==4 && powered && gDeviceStackAllowed && gRoleApplied==kRoleDevice);
+    std::puts("PASS first cable, unlock race, failed ON, in-flight startup reset and late OFF");
     std::puts("PASS sheng USB device power request, bounded retry and role changes");
     return 0;
 }

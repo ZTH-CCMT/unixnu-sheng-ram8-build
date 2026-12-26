@@ -626,6 +626,7 @@ bool smmuIdentity() {
 // A controller's provider: a register window and the core interrupt, in the IOService terms IOFilterInterruptEventSource uses. Device and
 // host have a nub each and share the one line: it goes to the nub of the role the core is in.
 class QcomDwc3Nub;
+constexpr uint32_t kXdciWindowBytes = 0x1000;
 static QcomDwc3Nub *gActiveNub;
 static bool gLineAttached, gLineInstalling;
 static uint32_t gUsbMaskedEntries;
@@ -817,8 +818,13 @@ public:
         uint8_t *self = reinterpret_cast<uint8_t *>(this);
         IOMemoryMap *map = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
         if (!map) return false;
+        const uint64_t address = map->getVirtualAddress();
+        if (!address || (address & 3u) || map->getLength() < kXdciWindowBytes) {
+            map->release();
+            return false;
+        }
         *reinterpret_cast<IOMemoryMap **>(self + 0x448) = map;
-        *reinterpret_cast<uint64_t *>(self + 0x450) = map->getVirtualAddress();
+        *reinterpret_cast<uint64_t *>(self + 0x450) = address;
         return AppleUSBXDCI::start(provider);
     }
     // True keeps the family's already selected configuration list (IOUSBDeviceController builds it when this is false): Apple's SoC
@@ -1358,7 +1364,7 @@ bool bringUp() {
     else selectUtmiClock();
     stage(8);
     Region window = {};
-    if (!mapRegion(window, kAppleWindow, 0x1000)) {stage(-8); return false;}
+    if (!mapRegion(window, kAppleWindow, kXdciWindowBytes)) {stage(-8); return false;}
     const uint32_t id = window.va[0x120 / 4];
     native_usb_stats[1] = id;
     window.map->release();
@@ -1381,8 +1387,10 @@ QcomDwc3Xhci *gHost;
 void wantRole(int role) {
     if (!gRoleLock) return;
     IOLockLock(gRoleLock);
-    if (gRoleWanted != role) {
-        ++gRoleGeneration;
+    // The initial zero is "unknown", not a report that the cable is absent.
+    // Even the first NONE must revoke any power permission granted at start.
+    if (!gRoleGeneration || gRoleWanted != role) {
+        if (++gRoleGeneration == 0) gRoleGeneration = 1;
         gRoleWanted = role;
         // Device -> unplug -> device still needs a real disconnect.
         gRoleDirty = true;
@@ -1920,6 +1928,7 @@ void sampleNewDevice(uint32_t generation) {
 }
 
 void roleThread(void *, wait_result_t) {
+    uint32_t failedStart = 0;
     for (;;) {
         IOLockLock(gRoleLock);
         while (!gRoleDirty) {
@@ -1935,6 +1944,10 @@ void roleThread(void *, wait_result_t) {
         }
         int role = gRoleWanted;
         uint32_t generation = gRoleGeneration;
+        // A late OFF after a rejected ON only finishes cleanup. It isn't
+        // another cable event or permission to start a new retry budget.
+        if (generation == failedStart) role = kRoleNone;
+        failedStart = 0;
         gRoleDirty = false;
         // The family can power up during start(), before the first cable report.
         if (gRoleApplied == kRoleNone && gController && gCoreRole == kRoleDevice && role != kRoleDevice) {
@@ -1944,14 +1957,36 @@ void roleThread(void *, wait_result_t) {
         IOLockUnlock(gRoleLock);
         if (leaveRole(gRoleApplied, generation)) {
             gRoleApplied = kRoleNone;
-            // A completed stop may have slept through another cable event.
+            // Re-evaluate ownership before consuming a different target. The
+            // initial DEVICE request may have skipped the startup drain above.
             IOLockLock(gRoleLock);
-            role = gRoleWanted;
-            generation = gRoleGeneration;
+            if (generation != gRoleGeneration) {
+                gRoleDirty = true;
+                IOLockUnlock(gRoleLock);
+                continue;
+            }
             gRoleDirty = false;
             IOLockUnlock(gRoleLock);
             if (enterRole(role, generation)) gRoleApplied = role;
-            else enterRole(kRoleNone, generation);
+            else {
+                // Entering DEVICE opens the power gate before requesting ON.
+                // Reject delayed ON/reset callbacks after a refused request.
+                // If the family got there first, drain it before powering
+                // down the retimer, just as for a normal device disconnect.
+                const uint32_t failure = native_usb_stats[20];
+                IOLockLock(gRoleLock);
+                __atomic_store_n(&gDeviceStackAllowed, false, __ATOMIC_RELEASE);
+                const bool busy = !deviceIdleLocked();
+                IOLockUnlock(gRoleLock);
+                if (busy) gRoleApplied = kRoleDevice;
+                if (!busy || leaveRole(kRoleDevice, generation)) {
+                    gRoleApplied = kRoleNone;
+                    native_usb_stats[20] = failure;
+                    enterRole(kRoleNone, generation);
+                } else if (role == kRoleDevice && gDeviceStopIssued) {
+                    failedStart = generation;
+                }
+            }
         }
         IOLockLock(gRoleLock);
         native_usb_stats[44] = (uint32_t)gRoleApplied | (uint32_t)gRoleWanted << 8 | (uint32_t)gCoreRole << 16;
@@ -2085,7 +2120,7 @@ extern "C" void qcom_dwc3_publish(void) {
         OSData *zero = OSData::withBytes("\0\0\0\0", 1);
         QcomDwc3Nub *nub = OSTypeAlloc(QcomDwc3Nub);
         IOService *platform = IOService::getPlatform();
-        IODeviceMemory *range = IODeviceMemory::withRange(kAppleWindow, 0x1000);
+        IODeviceMemory *range = IODeviceMemory::withRange(kAppleWindow, kXdciWindowBytes);
         OSArray *ranges = range ? OSArray::withObjects((const OSObject **)&range, 1) : nullptr;
         if (!nub || !nub->init() || !ranges || !zero) {stage(-12); break;}
         nub->setDeviceMemory(ranges);

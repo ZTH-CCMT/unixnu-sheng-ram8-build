@@ -66,6 +66,50 @@ void IOLog(const char*,unsigned gen,unsigned elapsed,...) {
 }
 """
 
+WINDOW = r"""
+constexpr int kIOMapInhibitCache=1;
+struct IOMemoryMap {
+    uint64_t addr=0x80000000, length=0x1000;
+    unsigned released=0;
+    void release(){ ++released; }
+    uint64_t getVirtualAddress() const { return addr; }
+    uint64_t getLength() const { return length; }
+};
+struct IOService {
+    IOMemoryMap *window;
+    IOMemoryMap *mapDeviceMemoryWithIndex(int i,int flags){
+        CHECK(i==0 && flags==kIOMapInhibitCache);return window;
+    }
+};
+struct AppleUSBXDCI {
+    uint8_t storage[0x448-sizeof(void*)]={};
+    IOMemoryMap *mapping=nullptr;
+    uint64_t addr=0;
+    unsigned starts=0;
+    virtual bool start(IOService*) { ++starts;return true; }
+};
+struct Controller : AppleUSBXDCI {
+// REAL_XDCI_START
+};
+static void checkWindow(){
+    for (unsigned i=0;i!=6;++i){
+        IOMemoryMap m;
+        IOService provider{i?&m:nullptr};
+        if(i==1)m.addr=0;
+        if(i==2)m.length=0xfff;
+        if(i==3)m.addr+=2;
+        if(i==5)m.length=0x4000;
+        Controller c;
+        CHECK(reinterpret_cast<uintptr_t>(&c.mapping)-reinterpret_cast<uintptr_t>(&c)==0x448);
+        bool ready=c.start(&provider);
+        CHECK(ready==(i>=4));
+        if(ready)CHECK(c.starts==1 && c.mapping==&m && c.addr==m.addr && !m.released);
+        else CHECK(!c.starts && !c.mapping && !c.addr && m.released==(i!=0));
+    }
+    puts("PASS XDCI window: missing, zero VA, short, misaligned, exact, larger");
+}
+"""
+
 SETUP = r"""
 static void init() {
     calls=writes=faultStep=writeFail=phyResets=slept=readyAt=clockCalls=fails=quirks=0;
@@ -77,6 +121,7 @@ static void init() {
 """
 TEST = r"""
 int main(){
+    checkWindow();
     for(unsigned i=1;i<=4;++i) {
         init();faultStep=i;
         CHECK(!setCoreRole(kRoleHost) && !live && !phyResets && !gHostRoleActive && !held);
@@ -142,6 +187,10 @@ int main(){
 
 def build(src, test):
     body=STUB
+    body+=''.join(line+'\n' for line in src.splitlines() if line.startswith('constexpr uint32_t kXdciWindowBytes ='))
+    first=src.index('    bool start(IOService *provider) override {',src.index('class QcomDwc3Xdci :'))
+    last=src.index('\n    }',first)+6
+    body+=WINDOW.replace('// REAL_XDCI_START',src[first:last])
     for key in ['bool repeater(', 'bool reinitEusb2ForRole(', 'bool waitXhciCnrClear(',
                 'bool programCoreRoleLocked(', 'bool setCoreRole(',
                 'bool sampleDeviceLocked(', 'void sampleNewDevice(']:
