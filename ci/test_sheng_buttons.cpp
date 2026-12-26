@@ -4,6 +4,32 @@
 #include <cstdio>
 #include <vector>
 #include "ShengSleep.h"
+#if defined(_MSC_VER) && defined(__clang__)
+// The MS ABI treats BR_VERSION_V8_MIN (0x80000000u) as a signed enumerator in br_find.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-compare"
+#endif
+#include "BootResetCore.h"
+#if defined(_MSC_VER) && defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+struct IOMemoryMap;
+struct IOLock { bool held=false; };
+static IOLock fixtureLock;
+static bool failLock=false;
+static IOLock *IOLockAlloc(){return failLock?nullptr:&fixtureLock;}
+static void IOLockFree(IOLock *){assert(false);}
+static void IOLockLock(IOLock *l){assert(l && !l->held);l->held=true;}
+static void IOLockUnlock(IOLock *l){assert(l && l->held);l->held=false;}
+struct OSObject {
+    unsigned refs=1;
+    void retain(){assert(refs && fixtureLock.held); ++refs;}
+    void release(){assert(refs>1 && !fixtureLock.held);--refs;}
+};
+using event_t=volatile void*;
+static void thread_wakeup(event_t){assert(!fixtureLock.held);}
+static void IOSleep(uint32_t);
+static int32_t native_buttons_stats[10];
 #include "state.inc"
 #include "binding.inc"
 
@@ -13,22 +39,42 @@ static uint64_t due;
 static int failBus, failDown, failUp, noBuffer, noDriver, errors;
 static std::vector<Edge> irq;
 static std::vector<unsigned> delivered;
-static int native_buttons_stats[10];
-static constexpr int gPon=1, gGpio=2, kRtSts=16;
-static int gArb;
-struct { int va; } gObs;
-static int br_read8(int,int*,int apid,int,uint8_t *dst) {
+static uint32_t coreRegs[0x3000/4],cnfgRegs[0x4000/4],intrRegs[0x1000/4],pdcRegs[0x2000/4];
+static uint32_t channelRegs[64*BR_CHNL_APID_STRIDE/4],observeRegs[0x1000/4];
+static bool mapWindow(Window &win,uint64_t base,uint64_t) {
+    win.va=base==kCore?coreRegs:base==kCnfg?cnfgRegs:base==kIntr?intrRegs:
+           base==kPdc?pdcRegs:base==kChnls?channelRegs:base==kObsrvr?observeRegs:nullptr;
+    return win.va!=nullptr;
+}
+static constexpr int kIOReturnNotReady=-2;
+static int (*armcpu_spi_attach)(uint32_t,bool,void(*)(void*),void*,uint32_t*,uint64_t*)=
+    [](uint32_t spi,bool,void(*)(void*),void*,uint32_t*,uint64_t*){assert(spi==513);return 0;};
+static unsigned gpioTries, gpioStep, gpioFault, gpioFailures, gpioReads, ponFault;
+static int command(int apid,uint8_t reg) {
+    if (apid==gPon) return reg==kSetType && ponFault?2:0;
+    assert(apid==gGpio && apid>=0);
+    if (reg==kSetType && gpioStep!=3){++gpioTries;gpioStep=0;}
+    ++gpioStep;
+    if (gpioTries<=gpioFailures && gpioStep==gpioFault){gpioStep=0;return 2;}
+    return 0;
+}
+static int modelRead(volatile uint32_t*,br_arbiter*,int apid,uint8_t reg,uint8_t *dst) {
+    if(reg!=kRtSts){*dst=0;return command(apid,reg);}
     if (apid==gPon) ++samples;
+    else {assert(apid==gGpio && gGpioArmed);++gpioReads;}
     if (failBus==apid) {failBus=0; return 2;}
     *dst=apid==gPon ? ((current&2?128:0)|(current&8?64:0)) : (current&4?0:1);
     return 0;
 }
+static int modelWrite(volatile uint32_t*,int apid,uint8_t reg,uint8_t) {return command(apid,reg);}
+#define br_read8 modelRead
+#define br_write8 modelWrite
 #include "sample.inc"
+#undef br_read8
+#undef br_write8
 
-using OSObject=void;
 using IOReturn=int;
 constexpr int kIOReturnSuccess=0, kIOReturnNoMemory=-1, kIODirectionNone=0;
-[[maybe_unused]] constexpr int kIOReturnNotReady=-2;
 #define OSDynamicCast(type, p) static_cast<type *>(p)
 #define OSSafeReleaseNULL(p) do { delete p; p=nullptr; } while(0)
 struct IOBufferMemoryDescriptor {
@@ -41,15 +87,17 @@ struct IOBufferMemoryDescriptor {
 };
 static void native_hid_input_observed(int e,int){assert(e==4);}
 struct Loop {
-    int runAction(int(*fn)(void*,void*,void*,void*,void*),void *self,void *p) {
+    int runAction(int(*fn)(OSObject*,void*,void*,void*,void*),OSObject *self,void *p) {
+        assert(!fixtureLock.held && self->refs==2);
         return fn(self,p,nullptr,nullptr,nullptr);
     }
 } loop;
-struct NativeHidInput {
+struct NativeHidInput : OSObject {
     Loop *inputLoop=&loop;
+    bool buttonDeliveryActive=true;
     uint8_t buttons=0;
     bool down=false;
-    bool hasEventDriverCached() { if (noDriver) {--noDriver;return false;} return true; }
+    static bool hasEventDriver(OSObject *,unsigned) { if (noDriver) {--noDriver;return false;} return true; }
     int submitReport(IOBufferMemoryDescriptor *report) {
         int &fail=report->mask?failDown:failUp;
         if (fail) {--fail;return -7;}
@@ -58,11 +106,14 @@ struct NativeHidInput {
     }
 #include "handler.inc"
 };
+static NativeHidInput *combined,*primary;
+static void IOSleep(uint32_t mode) {
+    if(mode==1)INSTALL_SINK(&NativeHidInput::buttonsNotify,primary,true);
+    if(mode==2)INSTALL_SINK(nullptr,primary,true);
+}
 using wait_result_t=int;
-using event_t=volatile void*;
 static constexpr int THREAD_UNINT=1,THREAD_AWAKENED=2,THREAD_CONTINUE_NULL=0;
 [[maybe_unused]] static constexpr uint64_t NSEC_PER_MSEC=1000000;
-static bool setup(){return true;}
 static int current_thread(){return 0;}
 static void thread_set_thread_name(int,const char*){}
 static void clear_wait(int,int){}
@@ -77,8 +128,11 @@ static void thread_block(int) {
     assert(due>now && samples<512);
     if(nextEdge<irq.size() && irq[nextEdge].at<=due) {
         const auto &e=irq[nextEdge++]; now=e.at; current=e.mask; failBus=e.failedBus;
+        if(e.failedBus==-1)INSTALL_SINK(&NativeHidInput::buttonsNotify,primary,true);
+        if(e.failedBus==-2)INSTALL_SINK(nullptr,primary,true);
+        if(e.failedBus==-3)INSTALL_SINK(nullptr,combined,false);
         __atomic_fetch_add(&gEvents,1,__ATOMIC_RELEASE);
-    } else if(due<=2000) now=static_cast<unsigned>(due);
+    } else if(due<=6000) now=static_cast<unsigned>(due);
     else throw Done{};
 }
 #include "worker.inc"
@@ -87,15 +141,22 @@ static void check(const char *why,std::vector<Edge> events,std::vector<unsigned>
                   int badDown=0,int badUp=0,int oom=0,int noMatch=0,int swallow=0) {
     irq=events;
     NativeHidInput hid;
-    INSTALL_SINK(&NativeHidInput::buttonsNotify,&hid);
+    NativeHidInput fresh;
+    primary=&fresh;
+    combined=&hid;
+    INSTALL_SINK(&NativeHidInput::buttonsNotify,&hid,false);
     now=current=nextEdge=samples=0;
+    gGpioArmed=false;gpioTries=gpioStep=gpioReads=0;
+    native_buttons_stats[8]=0;
     delivered.clear();failBus=0;failDown=badDown;failUp=badUp;noBuffer=oom;noDriver=noMatch;
     gEvents=0;gSwallowPower=swallow; if(swallow)current=2;native_buttons_stats[2]=0;
     try {buttonsThread(nullptr,0);} catch(const Done&) {}
-    INSTALL_SINK(nullptr,nullptr);
+    INSTALL_SINK(nullptr,&fresh,true);
+    INSTALL_SINK(nullptr,&hid,false);
+    assert(fresh.refs==1 && hid.refs==1 && !gDedicated.owner && !gCombined.owner);
     bool ok=delivered==want && (int)delivered.size()==native_buttons_stats[2];
     if(events.empty() || (events.size()==2 && !events.front().failedBus && !events.back().failedBus && !badDown && !badUp && !oom && !noMatch))
-        if(!swallow && !XNU_TARGET_OS_OSX) ok &= samples==events.size()+1;
+        if(!swallow && !XNU_TARGET_OS_OSX && !gpioFault) ok &= samples==events.size()+1;
     if(why || !ok) {
         std::printf("%s %s: HID",ok?"PASS":"FAIL",why?why:"stress");
         for(auto m:delivered)std::printf(" %u",m);
@@ -104,7 +165,61 @@ static void check(const char *why,std::vector<Edge> events,std::vector<unsigned>
     errors+=!ok;
 }
 int main() {
+    coreRegs[0]=BR_VERSION_V7_MIN;coreRegs[BR_FEATURES/4]=33;
+    coreRegs[BR_APID_MAP/4+1]=(1u<<24)|(kPonPpid<<8);
+    coreRegs[BR_APID_MAP/4+2]=(1u<<24)|(kGpioPpid<<8);
+    pdcRegs[kPdcVersion/4]=0x30200;
     std::printf("XNU_TARGET_OS_OSX=%d\n",XNU_TARGET_OS_OSX);
+    {
+        NativeHidInput a,b,stale;
+        primary=&b;combined=&a;
+        failLock=true;
+        INSTALL_SINK(&NativeHidInput::buttonsNotify,&a,false);
+        assert(!gButtonLock && !sheng_buttons_press(4,0) && native_buttons_stats[8]==-12);
+        failLock=false;
+        INSTALL_SINK(&NativeHidInput::buttonsNotify,&a,false);
+        assert(sheng_buttons_press(4,1) && !a.buttons && !b.buttons);
+        INSTALL_SINK(nullptr,&a,false);
+        INSTALL_SINK(nullptr,&stale,true);
+        assert(gDedicated.owner==&b && sheng_buttons_press(4,0));
+        INSTALL_SINK(&NativeHidInput::buttonsNotify,&a,false);
+        assert(!sheng_buttons_press(4,2) && !a.buttons && b.buttons==4);
+        assert(sheng_buttons_press(8,0) && !a.buttons);
+        a.buttonDeliveryActive=false;
+        assert(!sheng_buttons_press(8,0));
+        INSTALL_SINK(nullptr,&a,false);
+        assert(a.refs==1 && b.refs==1 && !gDedicated.owner && !gCombined.owner);
+        std::puts("PASS owner-specific stop, fallback, detached reports and registered recipient continuity");
+    }
+    ponFault=1;
+    assert(!setup() && native_buttons_stats[0]==-5 && gpioTries==0);
+    ponFault=0;
+    for(gpioFault=1;gpioFault<=8;++gpioFault) {
+        for(gpioFailures=1;gpioFailures<=4;++gpioFailures) {
+            const bool recover=gpioFailures<4;
+            check(nullptr,{{10,8},{90,0},{350,2},{950,0},{5500,4},{5700,0}},
+                  recover?std::vector<unsigned>{8,0,2,0,4,0}:std::vector<unsigned>{8,0,2,0});
+            assert(native_buttons_stats[0]==3 && gGpioArmed==recover && (gpioReads!=0)==recover);
+            assert(gpioTries==(recover?gpioFailures+1:4) && due==UINT64_MAX);
+            assert(native_buttons_stats[8]==int((recover?0x200:0x100)|(gpioFault<<2)|2));
+        }
+    }
+    gpioFault=gpioFailures=0;
+    coreRegs[BR_APID_MAP/4+2]=0;
+    check("no GPIO present",{{10,8},{80,0}},{8,0});
+    assert(gGpio<0 && !gpioTries && !gpioReads && due==UINT64_MAX);
+    coreRegs[BR_APID_MAP/4+2]=(1u<<24)|(kGpioPpid<<8);
+    // A pending bit above the 33-APID mapping must never cause a register access.
+    intrRegs[1]=1u<<31;
+    buttonsIrq(nullptr);
+    assert(*apidReg(63,kIrqClear)==0);
+    assert(!sheng_buttons_sleep_check() && *apidReg(63,kIrqClear)==0);
+    intrRegs[1]=0;
+    std::puts("PASS optional GPIO: 32 command failures, absent peripheral and IRQ register bounds");
+    check("combined press across dedicated attach",{{10,4},{20,4,-1},{80,0}},{4,0});
+    check("stale combined stop",{{10,4,-1},{20,4,-3},{80,0}},{4,0});
+    check("retired power key, volume still works",{{10,2,-1},{20,2,-2},{40,6},{80,2},{100,0},{200,2},{740,0}},{2,4,0,2,0});
+    check("release on retired device",{{10,4,-1},{20,0,-2},{40,8},{80,0}},{4,8,0});
     const std::vector<Edge> up={{10,4},{110,0}};
     check("idle",{}, {});
     check("volume up",up,{4,0});

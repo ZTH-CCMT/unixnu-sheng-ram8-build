@@ -63,7 +63,7 @@
     "device/drivers/ShengHidInput/NativeHidInput.cpp": {
       "repository": "device/drivers/ShengHidInput",
       "path": "NativeHidInput.cpp",
-      "sha256": "6f14c5089c3d6b800057ddebf72b3a53f81c1423f1e34910397b069f537da9ec",
+      "sha256": "21196f74b6d4fa2b4d1e6f22599b4de4fa105c373f7e51bdda9f1572eaf8c6d5",
       "before_sha256": "aeb7577dacdc5a6de9ed06af3841ee052b707e2a4143de737d8fac1607fee345"
     },
     "device/drivers/ShengHidInput/test_touch_send.py": {
@@ -219,7 +219,7 @@
     "device/package/ButtonProbe.cpp": {
       "repository": "device",
       "path": "package/ButtonProbe.cpp",
-      "sha256": "a3c62a3be3d1875ab5145fd771d022db37b9b5364aaae33f5e461900b2c510d4",
+      "sha256": "c8a409802f389c6a87f72120c513ecc8bb049211b40c96cc7dae64997d4eabc6",
       "before_sha256": "a99c153b38a26432f90b0e8d944f13a308c74aab48a13a48b50fc90f71fc43b3"
     }
   }

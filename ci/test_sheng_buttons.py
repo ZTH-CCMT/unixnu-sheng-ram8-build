@@ -19,17 +19,18 @@ def main():
 
     board = read('package/ButtonProbe.cpp')
     hid = read('drivers/ShengHidInput/NativeHidInput.cpp')
-    states = board[board.index('volatile uint32_t gEvents;'):board.index('bool mapWindow(')]
-    states += board[board.index('constexpr uint8_t kPowerBit'):board.index('constexpr uint32_t kAccEnable')]
-    states += board[board.index('constexpr uint32_t kReportPower'):board.index('struct Window')]
-    sample = board[board.index('uint32_t pressed('):board.index('bool setup(')]
+    states = board[board.index('constexpr uint64_t kCore'):board.index('bool mapWindow(')]
+    sample = board[board.index('volatile uint32_t *apidReg('):board.index('void buttonsThread(')]
+    sample += board[board.index('extern "C" int sheng_buttons_sleep_check('):
+                    board.index('extern "C" void native_buttons_set_')]
+    sample = sample.replace('__asm__ volatile("dsb sy" ::: "memory");', '((void)0);')
     worker = board[board.index('void buttonsThread('):board.index('}  // namespace')]
     handler = hid[hid.index("    // The button driver's thread"):hid.index('    bool hasEventDriverCached()')]
     setter = ('native_buttons_set_report_sink' if 'native_buttons_set_report_sink' in board
               else 'native_buttons_set_sink')
     if setter not in hid:
         raise ValueError('Button provider and HID client do not agree on the sink ABI')
-    binding = board[board.index('extern "C" void ' + setter):board.index('// A synthetic press')]
+    binding = board[board.index('extern "C" void ' + setter):board.index('extern "C" void sheng_buttons_probe')]
     binding += '\n#define INSTALL_SINK ' + setter + '\n'
     with tempfile.TemporaryDirectory(prefix='sheng-keys-') as tmp:
         path = Path(tmp)

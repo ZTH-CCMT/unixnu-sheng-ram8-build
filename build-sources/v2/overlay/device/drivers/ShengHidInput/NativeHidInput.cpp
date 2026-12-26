@@ -30,7 +30,7 @@ extern "C" void native_hid_live_checkpoint(IOService *);
 extern "C" bool native_hid_input_requested(void);
 extern "C" void native_touch_set_sink(void (*)(void *), void *) __attribute__((weak_import));
 // Optional hardware buttons fed by the board button driver: a mask of report 2 bits, sent on every change.
-extern "C" void native_buttons_set_report_sink(bool (*)(void *, uint32_t), void *) __attribute__((weak_import));
+extern "C" void native_buttons_set_report_sink(bool (*)(OSObject *, uint32_t), OSObject *, bool) __attribute__((weak_import));
 // Optional touch digitizer fed by the board touch probe (kits/sheng/TouchProbe.cpp): finger set published with a seqlock.
 extern "C" {
 extern volatile uint32_t native_touch_seq, native_touch_count, native_touch_hid_reports;
@@ -260,6 +260,7 @@ class NativeHidInput : public IOHIDDevice {
     IOWorkLoop *inputLoop=nullptr;
     IOTimerEventSource *timer=nullptr;
     bool down=false;
+    bool buttonDeliveryActive=false;
     uint8_t buttons=0;   // report 2 bits held by the hardware buttons
     bool touchEnabled=false;
     // The digitizer is a separate service from the keyboard: backboardd matches digitizers by primary usage page/usage
@@ -416,7 +417,7 @@ class NativeHidInput : public IOHIDDevice {
         native_touch_hid_reports=native_touch_hid_reports+1;
     }
     // The button driver's thread calls buttonsNotify on every change of the pressed set.
-    static bool buttonsNotify(void *context,uint32_t mask) {
+    static bool buttonsNotify(OSObject *context,uint32_t mask) {
         NativeHidInput *self=static_cast<NativeHidInput *>(context);
         return self && self->inputLoop &&
             self->inputLoop->runAction(&NativeHidInput::buttonsAction,self,
@@ -424,7 +425,10 @@ class NativeHidInput : public IOHIDDevice {
     }
     static IOReturn buttonsAction(OSObject *owner,void *mask,void *,void *,void *) {
         NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);
-        if(!self || !self->hasEventDriverCached())return kIOReturnNotReady;
+        // Buttons are edge driven. A cached match from before a service
+        // restart cannot acknowledge a physical key on the new connection.
+        if(!self || !__atomic_load_n(&self->buttonDeliveryActive,__ATOMIC_ACQUIRE) ||
+           !hasEventDriver(self,4))return kIOReturnNotReady;
         const uint8_t next=static_cast<uint8_t>(uintptr_t(mask)&0xe);
         unsigned char report[]={2,static_cast<unsigned char>((self->down?1:0)|next)};
         IOBufferMemoryDescriptor *buffer=IOBufferMemoryDescriptor::withBytes(report,sizeof(report),kIODirectionNone);
@@ -436,22 +440,31 @@ class NativeHidInput : public IOHIDDevice {
     }
     bool hasEventDriverCached() {
         if(!eventDriverFound) {
-            IORegistryEntry *driver=eventDriver(this,4);
+            IORegistryEntry *driver=copyEventDriver(this,4);
             eventDriverFound=driver!=nullptr;
             if(driver && (touchEnabled || touchOnly))edge::install(driver);
+            if(driver)driver->release();
         }
         return eventDriverFound;
     }
-    static bool hasEventDriver(IORegistryEntry *parent,unsigned depth) {return eventDriver(parent,depth)!=nullptr;}
-    // The IOHIDEventDriver below this device, if one has attached.
-    static IORegistryEntry *eventDriver(IORegistryEntry *parent,unsigned depth) {
+    static bool hasEventDriver(IORegistryEntry *parent,unsigned depth) {
+        IORegistryEntry *driver=copyEventDriver(parent,depth);
+        if(!driver)return false;
+        driver->release();
+        return true;
+    }
+    // Retain the selected driver before releasing its parent iterator.
+    static IORegistryEntry *copyEventDriver(IORegistryEntry *parent,unsigned depth) {
         if(!depth)return nullptr;
         OSIterator *it=parent->getChildIterator(gIOServicePlane);if(!it)return nullptr;
         IORegistryEntry *found=nullptr;
         while(OSObject *child=it->getNextObject()) {
             IORegistryEntry *entry=OSDynamicCast(IORegistryEntry,child);
             if(!entry)continue;
-            found=entry->metaCast("IOHIDEventDriver")?entry:eventDriver(entry,depth-1);
+            IOService *service=OSDynamicCast(IOService,entry);
+            if(service && service->isInactive())continue;
+            if(entry->metaCast("IOHIDEventDriver")) {entry->retain();found=entry;}
+            else found=copyEventDriver(entry,depth-1);
             if(found)break;
         }
         it->release();return found;
@@ -561,7 +574,8 @@ public:
                 !setProperty("PrimaryUsage",(unsigned long long)0x01,32) ||
                 !setProperty("IOProbeScore",(unsigned long long)50000,32)) return false;
             if (!IOHIDDevice::start(provider)) return false;
-            if (&native_buttons_set_report_sink) native_buttons_set_report_sink(&NativeHidInput::buttonsNotify,this);
+            __atomic_store_n(&buttonDeliveryActive,true,__ATOMIC_RELEASE);
+            if (&native_buttons_set_report_sink) native_buttons_set_report_sink(&NativeHidInput::buttonsNotify,this,true);
             return true;
         }
         unsigned touch=0, split=0;
@@ -598,21 +612,25 @@ public:
         if(touchOnly||touchEnabled) {
             if(&native_touch_set_sink)native_touch_set_sink(&NativeHidInput::touchNotify,this);
         }
-        if(!touchOnly && &native_buttons_set_report_sink)native_buttons_set_report_sink(&NativeHidInput::buttonsNotify,this);
+        if(!touchOnly && &native_buttons_set_report_sink) {
+            __atomic_store_n(&buttonDeliveryActive,true,__ATOMIC_RELEASE);
+            native_buttons_set_report_sink(&NativeHidInput::buttonsNotify,this,false);
+        }
         setProperty("OfflineInputProbe",true);
         native_hid_input_observed(2,0);
         if(!touchOnly)timer->setTimeoutMS(1000);
         return true;
     }
     void stop(IOService *provider) override {
+        __atomic_store_n(&buttonDeliveryActive,false,__ATOMIC_RELEASE);
+        if(!touchOnly && &native_buttons_set_report_sink)
+            native_buttons_set_report_sink(nullptr,this,powerKeyOnly);
         if (powerKeyOnly) {
-            if (&native_buttons_set_report_sink) native_buttons_set_report_sink(nullptr,nullptr);
             IOHIDDevice::stop(provider);
             return;
         }
         if(touchMatching){touchMatching->remove();touchMatching=nullptr;}
         if((touchOnly||touchEnabled) && &native_touch_set_sink)native_touch_set_sink(nullptr,nullptr);
-        if(!touchOnly && &native_buttons_set_report_sink)native_buttons_set_report_sink(nullptr,nullptr);
         if(timer){timer->cancelTimeout();inputLoop->removeEventSource(timer);OSSafeReleaseNULL(timer);}
         IOHIDDevice::stop(provider);
     }
