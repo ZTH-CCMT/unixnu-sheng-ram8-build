@@ -16,7 +16,7 @@ prefix = context['harness'].split('int main()')[0]
 prefix = prefix.replace('assert(size == 62);', 'assert(size == 62 || size == 2);')
 prefix = prefix.replace('new IOBufferMemoryDescriptor;', 'new IOBufferMemoryDescriptor{};')
 prefix = prefix.replace('    void touchSend() {', r"""
-    bool touchOnly = false, down = false;
+    bool touchOnly = false, down = false, touchDeliveryActive = true;
     uint8_t buttons = 0;
     struct IOTimerEventSource {
         unsigned now = 0, due = 1000, arms = 0;
@@ -35,6 +35,12 @@ prefix = prefix.replace('    device.touchSend();',
                         '    device.touchAction(&device, nullptr, nullptr, nullptr, nullptr);')
 program = prefix + r"""
 int main() {
+    {
+        NativeHidInput d;
+        d.touchDeliveryActive=false;
+        frame(d, {1});
+        assert(d.reports.empty() && !d.clock.arms);
+    }
     {
         NativeHidInput d;
         frame(d, {1});
@@ -171,5 +177,5 @@ if __name__ == '__main__':
         exe = unit.with_suffix('.exe' if os.name == 'nt' else '')
         unit.write_text(program)
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-Wall', '-Wextra',
-                        '-Werror', '-O2', str(unit), '-o', str(exe)], check=True)
+                        '-Werror', '-UNDEBUG', '-O2', str(unit), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)

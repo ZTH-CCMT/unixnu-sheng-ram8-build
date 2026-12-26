@@ -28,7 +28,7 @@
 extern "C" void native_hid_input_observed(unsigned,int);
 extern "C" void native_hid_live_checkpoint(IOService *);
 extern "C" bool native_hid_input_requested(void);
-extern "C" void native_touch_set_sink(void (*)(void *), void *) __attribute__((weak_import));
+extern "C" bool native_touch_set_sink(void (*)(OSObject *), OSObject *) __attribute__((weak_import));
 // Optional hardware buttons fed by the board button driver: a mask of report 2 bits, sent on every change.
 extern "C" void native_buttons_set_report_sink(bool (*)(OSObject *, uint32_t), OSObject *, bool) __attribute__((weak_import));
 // Optional touch digitizer fed by the board touch probe (kits/sheng/TouchProbe.cpp): finger set published with a seqlock.
@@ -261,6 +261,7 @@ class NativeHidInput : public IOHIDDevice {
     IOTimerEventSource *timer=nullptr;
     bool down=false;
     bool buttonDeliveryActive=false;
+    bool touchDeliveryActive=false;
     uint8_t buttons=0;   // report 2 bits held by the hardware buttons
     bool touchEnabled=false;
     // The digitizer is a separate service from the keyboard: backboardd matches digitizers by primary usage page/usage
@@ -302,15 +303,16 @@ class NativeHidInput : public IOHIDDevice {
         return (unsigned)((long long)value*32767/(maximum-1));
     }
     // The panel thread publishes a coherent contact set before notifying the HID work loop.
-    static void touchNotify(void *context) {
+    static void touchNotify(OSObject *context) {
         NativeHidInput *self=static_cast<NativeHidInput *>(context);
-        if(!self || !self->inputLoop)return;
+        if(!self || !__atomic_load_n(&self->touchDeliveryActive,__ATOMIC_ACQUIRE) || !self->inputLoop)return;
         if(__atomic_load_n(&native_touch_count,__ATOMIC_ACQUIRE)==0 &&
            !__atomic_load_n(&self->hasActiveSlots,__ATOMIC_ACQUIRE))return;
         self->inputLoop->runAction(&NativeHidInput::touchAction,self);
     }
     static IOReturn touchAction(OSObject *owner,void *,void *,void *,void *) {
         NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self)return kIOReturnSuccess;
+        if(!__atomic_load_n(&self->touchDeliveryActive,__ATOMIC_ACQUIRE))return kIOReturnSuccess;
         const bool retryingLift=self->pendingTouchUps!=0;
         self->touchSend();
         // The combined timer also releases synthetic Home. Keep that deadline and
@@ -610,7 +612,11 @@ public:
             if(!touchMatching)native_hid_live_checkpoint(this);
         }
         if(touchOnly||touchEnabled) {
-            if(&native_touch_set_sink)native_touch_set_sink(&NativeHidInput::touchNotify,this);
+            __atomic_store_n(&touchDeliveryActive,true,__ATOMIC_RELEASE);
+            if(&native_touch_set_sink && !native_touch_set_sink(&NativeHidInput::touchNotify,this)) {
+                stop(provider);
+                return false;
+            }
         }
         if(!touchOnly && &native_buttons_set_report_sink) {
             __atomic_store_n(&buttonDeliveryActive,true,__ATOMIC_RELEASE);
@@ -622,6 +628,7 @@ public:
         return true;
     }
     void stop(IOService *provider) override {
+        __atomic_store_n(&touchDeliveryActive,false,__ATOMIC_RELEASE);
         __atomic_store_n(&buttonDeliveryActive,false,__ATOMIC_RELEASE);
         if(!touchOnly && &native_buttons_set_report_sink)
             native_buttons_set_report_sink(nullptr,this,powerKeyOnly);
@@ -630,7 +637,7 @@ public:
             return;
         }
         if(touchMatching){touchMatching->remove();touchMatching=nullptr;}
-        if((touchOnly||touchEnabled) && &native_touch_set_sink)native_touch_set_sink(nullptr,nullptr);
+        if((touchOnly||touchEnabled) && &native_touch_set_sink)native_touch_set_sink(nullptr,this);
         if(timer){timer->cancelTimeout();inputLoop->removeEventSource(timer);OSSafeReleaseNULL(timer);}
         IOHIDDevice::stop(provider);
     }

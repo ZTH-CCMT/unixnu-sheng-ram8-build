@@ -1,3 +1,4 @@
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -242,8 +243,8 @@ int main() {
 
 with tempfile.TemporaryDirectory() as directory:
     test_source = pathlib.Path(directory) / "test.cpp"
-    executable = pathlib.Path(directory) / "test"
+    executable = pathlib.Path(directory) / ("test.exe" if os.name == "nt" else "test")
     test_source.write_text(harness)
-    subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror", "-UNDEBUG",
                     str(test_source), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

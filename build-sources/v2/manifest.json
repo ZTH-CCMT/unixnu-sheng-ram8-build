@@ -63,13 +63,13 @@
     "device/drivers/ShengHidInput/NativeHidInput.cpp": {
       "repository": "device/drivers/ShengHidInput",
       "path": "NativeHidInput.cpp",
-      "sha256": "21196f74b6d4fa2b4d1e6f22599b4de4fa105c373f7e51bdda9f1572eaf8c6d5",
+      "sha256": "6d439a9d5d6cbec9860fa5bdef06b082263aff9cbd38cb68acf7e01903208d84",
       "before_sha256": "aeb7577dacdc5a6de9ed06af3841ee052b707e2a4143de737d8fac1607fee345"
     },
     "device/drivers/ShengHidInput/test_touch_send.py": {
       "repository": "device/drivers/ShengHidInput",
       "path": "test_touch_send.py",
-      "sha256": "a9e62cfcc106fa16bfb167d483cdd6580cb389fbf90834306be9b7aae62356d1",
+      "sha256": "09aff608779bf73ec40cd0cffdd4f81f576e9c964282ce5f8d3d6d052979d34f",
       "before_sha256": "cefc1e702854d64fef08287cc3baef1faea315bfe5dcb3ad4424967a472af68f"
     },
     "UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp": {
@@ -81,7 +81,7 @@
     "device/drivers/ShengHidInput/test_touch_timer.py": {
       "repository": "device/drivers/ShengHidInput",
       "path": "test_touch_timer.py",
-      "sha256": "94c96cd801e3fb9716ed1e838a31841a9d6ae551f2128c00767e03253e1661e3",
+      "sha256": "ed94108cca1dd77f70ee9f8e91c4e0d8fec3014fd4d35ee729facc188563ce96",
       "before_sha256": null
     },
     "device/package/ShengDpu9Backend.cpp": {
@@ -159,7 +159,7 @@
     "device/package/TouchProbe.cpp": {
       "repository": "device",
       "path": "package/TouchProbe.cpp",
-      "sha256": "fefb9480979f1ae5c406d59c67458f8b9a0110934802ae0bbd9e719ede3484eb",
+      "sha256": "edba70e7b9fcbe0f73edfe16a4a70568172260c4b042edb426f36c56c6aae2dd",
       "before_sha256": "79e6073d6461771b726a609dc0c3edcc761e0f03531f7fd1667734244b10abb1"
     },
     "device/package/TouchScanSync.h": {

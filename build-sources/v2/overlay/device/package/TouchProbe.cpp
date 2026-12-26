@@ -362,9 +362,34 @@ static inline void touchCostAdd(unsigned slot, uint64_t from) {
     absolutetime_to_nanoseconds(mach_absolute_time() - from, &ns);
     native_touch_cost[slot] = native_touch_cost[slot] + (uint32_t)(ns / 1000);
 }
-static void (*gTouchSink)(void *);
-static void *gTouchSinkContext;
-extern "C" void native_touch_set_sink(void (*sink)(void *), void *context) {gTouchSinkContext = context; __atomic_store_n(&gTouchSink, sink, __ATOMIC_RELEASE);}
+// Serialize the two publishers (panel and optional scripted input). Keep the
+// receiving service alive over runAction, but never call it under this lock.
+using TouchSink = void (*)(OSObject *);
+static IOLock *gTouchBinding;
+static TouchSink gTouchSink;
+static OSObject *gTouchOwner;
+static IOLock *touchBindingLock() {
+    IOLock *lock = __atomic_load_n(&gTouchBinding, __ATOMIC_ACQUIRE);
+    if (lock) return lock;
+    IOLock *candidate = IOLockAlloc();
+    if (!candidate) return __atomic_load_n(&gTouchBinding, __ATOMIC_ACQUIRE);
+    if (__atomic_compare_exchange_n(&gTouchBinding, &lock, candidate, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return candidate;
+    IOLockFree(candidate);
+    return lock;
+}
+extern "C" bool native_touch_set_sink(TouchSink sink, OSObject *owner) {
+    if (!owner) return false;
+    IOLock *lock = touchBindingLock();
+    if (!lock) return false;
+    IOLockLock(lock);
+    if (sink || owner == gTouchOwner) {
+        gTouchOwner = sink ? owner : nullptr;
+        gTouchSink = sink;
+    }
+    IOLockUnlock(lock);
+    return true;
+}
 // Set while the scripted input (swipe) holds a contact down: the panel's own empty frames, which it reports about 110 times a second
 // with no finger on it, would lift that contact after every scripted frame (int-283: 1247 one-frame strokes, no swipe ever reached the UI).
 volatile bool gScriptedDown;
@@ -383,9 +408,13 @@ static inline bool touchResting() {
 // While the lid is closed or the panel is powered off, all contacts lift once and later frames are dropped.
 touch_lid_gate gTouchLidGate = TOUCH_LID_GATE_INIT;
 void publish(unsigned count, const nvt_contact *c) {
+    IOLock *lock = __atomic_load_n(&gTouchBinding, __ATOMIC_ACQUIRE);
+    if (!lock || (count && !c)) return;
+    if (count > NVT_SLOTS) count = NVT_SLOTS;
+    IOLockLock(lock);
     const bool resting = touchResting();
     switch (touch_lid_gate_step(&gTouchLidGate, resting)) {
-    case TouchLidDrop: return;
+    case TouchLidDrop: IOLockUnlock(lock); return;
     case TouchLidRelease: count = 0; break;
     case TouchLidPass: break;
     }
@@ -405,7 +434,14 @@ void publish(unsigned count, const nvt_contact *c) {
     }
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = native_touch_seq + 1;
-    if (void (*sink)(void *) = __atomic_load_n(&gTouchSink, __ATOMIC_ACQUIRE)) sink(gTouchSinkContext);
+    TouchSink sink = gTouchSink;
+    OSObject *owner = gTouchOwner;
+    if (owner) owner->retain();
+    IOLockUnlock(lock);
+    if (owner) {
+        sink(owner);
+        owner->release();
+    }
 }
 
 bool snapshot(Session &s) {
@@ -1325,6 +1361,7 @@ extern "C" void native_touch_probe(void) {
     unsigned stage = 0;
     if (!PE_parse_boot_argn("touch", &stage, sizeof stage) || stage < 1 || native_touch_stage_req) return;
     if (stage > 4) stage = 4;
+    if (!touchBindingLock()) {native_touch_error = -12; return;}
     native_touch_stage_req = stage;
     thread_t thread = nullptr;
     if (kernel_thread_start(touchThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
