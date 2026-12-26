@@ -29,6 +29,7 @@ struct MockRegs {
     uint32_t barriers = 0u;
     unsigned startupProbes = 0u, prematureModes = 0u;
     unsigned flushReads = 0u, clearAfter = 0u;
+    unsigned fpWrites = 0;
 };
 
 uint32_t mRdMdss(void *c, uint32_t o) { auto *m = static_cast<MockRegs *>(c); return m->mdss[o]; }
@@ -45,7 +46,14 @@ uint32_t mRdMdp(void *c, uint32_t o) {
     }
     return m->mdp[o];
 }
-void     mWrMdp(void *c, uint32_t o, uint32_t v) { static_cast<MockRegs *>(c)->mdp[o] = v; }
+void     mWrMdp(void *c, uint32_t o, uint32_t v) {
+    auto *m = static_cast<MockRegs *>(c);
+    if ((o & 0xfffu) == 0x200u) {
+        for (unsigned p=0; p<sm8550_dpu9::kPipeCount; ++p)
+            if (o == sm8550_dpu9::ssppBase(p)+0x200u) ++m->fpWrites;
+    }
+    m->mdp[o] = v;
+}
 uint32_t mRdDsi(void *c, unsigned i, uint32_t o) { return static_cast<MockRegs *>(c)->dsi[i][o]; }
 void     mWrDsi(void *c, unsigned i, uint32_t o, uint32_t v) { static_cast<MockRegs *>(c)->dsi[i][o] = v; }
 uint64_t mNow(void *c) { return ++static_cast<MockRegs *>(c)->ticks; }
@@ -651,6 +659,10 @@ int main() {
         assert(ops->present(ops->context, dpLayers, 4u, false, nullptr));
         ack();
         assert((gDpu9.usedPipeMask & 0x300u) == 0x300u);
+        if (when) {
+            for (unsigned p : {8u,9u})
+                assert(mock.mdp[sm8550_dpu9::ssppBase(p)+0x200u]==0u);
+        }
         const unsigned before = gReleaseEvents;
         const auto released = gDpu9.dma45Releases;
         if (when == 2) gHostDpActive = true;
@@ -672,11 +684,15 @@ int main() {
         assert(sheng_dpu9_try_release_dma45());
         assert(!(gDpu9.pendingFlushMask & 0x6000u));
         assert(sheng_dpu9_try_release_dma45() && gDpu9.dma45Releases == released + 1u);
+        for (unsigned p : {8u,9u})
+            mock.mdp[sm8550_dpu9::ssppBase(p)+0x200u]=0x10u;
         if (when) assert(!ops->pollLatched(ops->context, nullptr));
         else assert(ops->blank(ops->context, true));
         assert(gReleaseEvents == before);
         ack();
         assert(gReleaseEvents == before + 1u);
+        for (unsigned p : {8u,9u})
+            assert(mock.mdp[sm8550_dpu9::ssppBase(p)+0x200u]==0x10u);
         gHostDpActive = false;
     }
     std::puts("PASS outstanding FLUSH union, interrupted busy reader and DMA4/5 handoff");
@@ -855,6 +871,41 @@ int main() {
         ops->stop(&cold);
     }
     if (!errors) std::puts("PASS cold VIG CSC10/QSEED handoff on BGRA, RGhA, blank and fast flips");
+
+    // Inject stale FP16 state into every source. Do not touch an idle or
+    // external pipe. Only the first use of a BGRA pipe requires a reset.
+    for (unsigned n = 2; n <= 4; ++n) {
+        MockRegs regs = bank;
+        Dpu9State cold{};
+        cold.io = state.io;
+        cold.io.cookie = &regs;
+        native_dpu::LayerDesc rgb[4];
+        for (unsigned i=0; i<n; ++i) {
+            rgb[i] = layers[0];
+            rgb[i].iova += i * 0x04000000u;
+        }
+        for (unsigned p=0; p<sm8550_dpu9::kPipeCount; ++p)
+            regs.mdp[sm8550_dpu9::ssppBase(p)+0x200u] = 0x10u;
+        assert(ops->start(&cold,3048,2032,120));
+        check(!regs.fpWrites, "starting must preserve the live handoff");
+        for (unsigned step=0; step<3; ++step) {
+            assert(ops->present(&cold,rgb,n,step!=1,nullptr));
+            regs.mdp[flush]=0;
+            ++regs.mdp[0x350ac];
+            assert(ops->pollLatched(&cold,nullptr));
+            check(cold.lastPlan.pipeMask == (3u | (((1u << (2u*(n-1u))) - 1u) << 4)),
+                  "fullscreen overlays cover DMA0..5 on both mixers");
+            for (unsigned p=0; p<sm8550_dpu9::kPipeCount; ++p) {
+                const bool used = (cold.lastPlan.pipeMask & (1u<<p)) != 0;
+                check(regs.mdp[sm8550_dpu9::ssppBase(p)+0x200u] == (used ? 0u : 0x10u),
+                      "only owned VIG and DMA pipes drop stale FP16");
+            }
+            check(regs.fpWrites==n*2u, "no extra FP16 writes on a full update or fast flip");
+            for (unsigned i=0; i<n; ++i) rgb[i].iova += 0x10000000u;
+        }
+        check(cold.fastFlips==1u, "multi-layer address-only flip stays fast");
+        ops->stop(&cold);
+    }
 
     assert(ops->start(&state, 3048, 2032, 120));
     assert(state.srcSplit);

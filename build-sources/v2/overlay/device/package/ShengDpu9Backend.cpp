@@ -627,6 +627,10 @@ static void initPipeFromVig0Qos(Dpu9State &st, unsigned pipe) {
     st.io.wrMdp(st.io.cookie, base + kSsppSysCache, 0u);
     st.io.wrMdp(st.io.cookie, base + kSsppConstColor, 0u);
     st.io.wrMdp(st.io.cookie, base + kSsppExclRec, 0u);
+    // Kalama implements REC0 FP16 control at +0x200 on VIG and DMA.
+    // The previous owner may have left conversion enabled. Reuse the
+    // per-format write in programPipeRec0, including after DMA4/5 return.
+    st.cpPipeMask |= bit;
     st.initedPipeMask |= bit;
 }
 
