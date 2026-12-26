@@ -41,7 +41,7 @@ def run_checks(top):
         subprocess.run([sys.executable, '-B', CI / 'test_sheng_display_frontend.py', top],
                        check=True, timeout=120)
         for script in ('test_sheng_usb_restore.py', 'test_sheng_standby.py',
-                       'test_sheng_display_blank.py', 'test_sheng_direct_start.py',
+                       'test_sheng_display_blank.py', 'test_sheng_display_scaled.py', 'test_sheng_direct_start.py',
                        'test_sheng_display_stop.py', 'test_sheng_vblank_irq.py'):
             subprocess.run([sys.executable, '-B', CI / script, '--top', top],
                            check=True, timeout=120)

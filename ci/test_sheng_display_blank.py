@@ -104,6 +104,9 @@ static bool PE_parse_boot_argn(const char *arg, void *out, int len) {
 ''')
     # The upstream mock always returns SDR and hard-codes the GPU format.
     # Run the production iPad transfer, CPU lookup and GPU offer instead.
+    helpers = helpers.replace(extract(helpers,'static uint64_t nativeSurfaceStride(', '\n'),
+                              extract(source,'static inline uint64_t nativeSurfaceStride(',
+                                      'static inline uint8_t nativeReadSurfaceTransfer('))
     helpers = helpers.replace(extract(helpers,'static uint8_t nativeReadSurfaceTransfer(', '\n'),
                               extract(source,'static inline uint8_t nativeReadSurfaceTransfer(',
                                       'static bool nativeReadSurfaceVideo('))
@@ -272,6 +275,54 @@ CASE = r"""
     FakeSurface bright(&B,3048,2032,pitch,pitch*2032u,fp16?0x52476841U:0x42475241U,0);
     OSObject *pages[4]={&bright};
     uint32_t full[4][4]={{0,0,3048,2032}};
+    if(c=="blockRows" || c=="blockPlane" || c=="rowControls") {
+        constexpr uint32_t row=3056*4, block=16*row, bytes=row*2032;
+        B.len=bytes;
+        bright.alloc=bytes; bright.fmt=0x26424741u;
+        bright.stride=block; bright.planes=c=="blockPlane"?1u:0u;
+        if(c=="rowControls") {
+            for(unsigned ordinary:{row,12288u}) {
+                bright.stride=ordinary;
+                assert(nativeSurfaceStride(&bright)==ordinary);
+            }
+            bright.stride=block;
+            for(unsigned unrelated:{0x42475241u,0x52476841u,0x6c313072u}) {
+                bright.fmt=unrelated;
+                assert(nativeSurfaceStride(&bright)==block);
+            }
+            bright.fmt=0x26424741u;
+            bright.planes=2;assert(nativeSurfaceStride(&bright)==block);
+            bright.planes=1;bright.alloc=bytes+4096;
+            assert(nativeSurfaceStride(&bright)==block);
+            bright.planes=0;bright.alloc=bytes-1;
+            assert(nativeSurfaceStride(&bright)==block);
+            bright.alloc=bytes;
+            for(unsigned wrong:{block+1u,block-16u,block+1024u}) {
+                bright.stride=wrong;assert(nativeSurfaceStride(&bright)==wrong);
+            }
+            bright.stride=block; B.len=bytes-1;
+            auto small=makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
+            assert(!d.validateSwapMultiLayer(&small));
+            return 0;
+        }
+        auto tiled=makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
+        if(!d.validateSwapMultiLayer(&tiled)) {
+            fprintf(stderr,"rejected &BGA row=%llu expected=%u\n",
+                    (unsigned long long)nativeSurfaceStride(&bright),row);
+            return 4;
+        }
+        assert(nativeSurfaceStride(&bright)==row);
+        d.place(&tiled);
+        assert(d.kickOnceMultiLayer(&tiled) && d.latchRequest==&tiled);
+        ++mock.mdp[0x350ac];mock.mdp[flushReg]=0;gNowUs+=8000;d.latchTick();
+        assert(d.completions==1 && d.shownSlot>=0 && state.slots[d.shownSlot].surface==&bright);
+        assert(state.curLayerState[0].stride==row && gDpu9.lastPlan.count==2);
+        for(unsigned i=0;i<2;++i) {
+            auto base=sm8550_dpu9::ssppBase(gDpu9.lastPlan.items[i].pipe);
+            assert(mock.mdp[base+sm8550_dpu9::kSsppSrcYstride0]==row);
+        }
+        return 0;
+    }
     auto next=(c=="solid" || c=="wakePrepare") ? makeMlReq(empty,rects,rects,0x8000000fu,0,0xff778899u,3048,2032)
                           : makeMlReq(pages,full,full,0x8000000fu,0,0xff000000u,3048,2032);
     if(fp16) {
@@ -830,7 +881,7 @@ def main():
              'visibleCancel', 'brightCancelBlack', 'wakeTimeout', 'wakePrepare', 'wakeRetry',
              'wakeCancel', 'wakePM', 'wakeBlack', 'wakeExhaust', 'pmBlocked', 'pmAtLatch',
              'slotPressure', 'cancelRestore', 'blankPressure', 'halfPresent', 'halfLinear', 'halfDefault',
-             'halfReject', 'halfRoute')
+             'halfReject', 'halfRoute', 'blockRows', 'blockPlane', 'rowControls')
     with tempfile.TemporaryDirectory(prefix='sheng-black-') as folder:
         src = Path(folder) / 'black.cpp'
         exe = src.with_suffix('.exe' if os.name == 'nt' else '')

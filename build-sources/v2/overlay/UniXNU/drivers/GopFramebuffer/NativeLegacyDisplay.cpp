@@ -438,18 +438,36 @@ static inline bool nativeDirectRgbFormat(uint32_t format,uint32_t planes,bool al
            (allow10Bit && format==native_dpu::kFmtL10r && !planes) ||
            (allowFp16 && nativeHalf(format,planes));
 }
-// Matches caihong padSurfaceStride: single-plane '&BGA' may carry its true row stride on plane 0.
-static inline uint64_t nativeSurfaceStride(OSObject *surface) {
+// All consumers of the V2 renderer must see the same row pitch, including
+// validation, direct presentation and the copy fallback.
+static inline uint64_t nativeSurfaceStride(OSObject *surface,bool legacy=false) {
     if(!surface)return 0u;
 #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
-    if(&native_legacy_surface_plane_stride &&
+    if(!legacy && &native_legacy_surface_plane_stride &&
        native_legacy_surface_format(surface)==0x26424741u &&
        native_legacy_surface_planes(surface)==1u) {
         const uint64_t pb=native_legacy_surface_plane_stride(surface,0u);
         if(pb)return pb;
     }
-#endif
     return native_legacy_surface_stride(surface);
+#else
+    (void)legacy;
+    const uint64_t raw=native_legacy_surface_stride(surface);
+    // NativeAdrenoMetalV2 writes ordinary BGRA rows into these &BGA
+    // surfaces. Apple reports the size of a 16-line tile row. Never
+    // reinterpret an already usable pitch or a different pixel format.
+    if(raw<1024u || (raw&15u) || native_legacy_surface_format(surface)!=0x26424741u)return raw;
+    const uint32_t planes=native_legacy_surface_planes(surface);
+    const uint64_t w=native_legacy_surface_width(surface),h=native_legacy_surface_height(surface);
+    if(planes>1u || !w || !h || w>16384u || h>16384u)return raw;
+    const uint64_t row=raw/16u,minRow=((w+15u)&~15ull)*4u;
+    if(row<minRow || row>=minRow+64u || row>0xffffu || (row&3u))return raw;
+    const uint64_t alloc=native_legacy_surface_allocation(surface);
+    // 24A446 has no plane-offset accessor. For a separate plane only
+    // accept an exact fit, with no room for an unknown prefix.
+    if(raw*h<=alloc || row*h>alloc || (planes && row*h!=alloc))return raw;
+    return row;
+#endif
 }
 static inline uint8_t nativeReadSurfaceTransfer(OSObject *surface,uint32_t format,uint32_t halfMode) {
     if(!surface || format==native_dpu::kFmtBgra8 || format==0x26424741u)return 0u;
@@ -2235,7 +2253,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         memcpy(dstRect,reinterpret_cast<const unsigned char *>(next)+kRequestRect1,sizeof(dstRect));
         if(!native_legacy_is_full_rect(srcRect,width,height) ||
            !native_legacy_is_full_rect(dstRect,width,height))return;
-        const uint64_t sourceStride=native_legacy_surface_stride(surface);
+        const uint64_t sourceStride=nativeSurfaceStride(surface,true);
         const uint64_t allocation=native_legacy_surface_allocation(surface);
         const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
         if(!memory || !memory->metaCast("IOMemoryDescriptor") ||
@@ -3344,7 +3362,7 @@ public:
         const bool half=nativeHalf(format,planes);
         const uint32_t bpp=half?8u:4u;
         uint64_t length=(uint64_t)width*height*4;
-        uint64_t sourceStride=native_legacy_surface_stride(surface);
+        uint64_t sourceStride=nativeSurfaceStride(surface,true);
         uint64_t allocation=native_legacy_surface_allocation(surface);
         if(!memory || !memory->metaCast("IOMemoryDescriptor") ||
            !nativeScanoutFormat(format,planes) ||
@@ -3988,7 +4006,7 @@ public:
                        nativeScanoutFormat(format,planes) &&
                        memory && memory->metaCast("IOMemoryDescriptor") &&
                        native_legacy_surface_bounds_bpp(srcRect[0]+srcRect[2],srcRect[1]+srcRect[3],bpp,
-                           native_legacy_surface_stride(surface),
+                           nativeSurfaceStride(surface,true),
                            native_legacy_surface_allocation(surface),memory->getLength())) {
                         reason=0;accepted=true;
                         countFormat(nativeHalf(format,planes)?2:format==0x26424741?1:0);
