@@ -262,15 +262,25 @@ extern "C" volatile uint32_t native_legacy_formats[10] __attribute__((weak_impor
 // float, refused for their format with the last such format, and the frames' paths: fetched by the display pipes, copied by the GPU client
 // (8-bit/half float), converted by the CPU (8-bit/half float).
 extern "C" unsigned native_legacy_prepare_report(char *out,unsigned cap) {
-    unsigned at=(unsigned)snprintf(out,cap,"prepare calls=%u failures=%u retried=%u max_attempts=%u waited_ms=%llu vsync hz=%u sent=%llu arms=%llu idle=%llu late=%llu start=%llu refresh=%llu",
+    if(!out || !cap)return 0;
+    // The boot logger only reserves 220 bytes. Preserve the path counters
+    // even after the refresh and submission counters reach six digits.
+    unsigned at=0;
+    if(&native_legacy_formats) {
+        const volatile uint32_t *f=native_legacy_formats;
+        at=(unsigned)snprintf(out,cap,"fmt %u/%u/%u no %u:%08x direct %u gpu %u/%u cpu %u/%u ",f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7],f[8],f[9]);
+        if(at>=cap)return cap-1;
+    }
+    unsigned extra=(unsigned)snprintf(out+at,cap-at,"prepare calls=%u failures=%u retried=%u max_attempts=%u waited_ms=%llu vsync hz=%u sent=%llu arms=%llu idle=%llu late=%llu start=%llu refresh=%llu",
         native_legacy_prepare_calls,native_legacy_prepare_failures,native_legacy_prepare_retried,native_legacy_prepare_max_attempts,
         (unsigned long long)(native_legacy_prepare_wait_us/1000),vsyncHz,(unsigned long long)vsyncEvents[1],(unsigned long long)vsyncEvents[0],
         (unsigned long long)vsyncEvents[2],(unsigned long long)vsyncEvents[3],(unsigned long long)vsyncEvents[4],(unsigned long long)vsyncEvents[5]);
-    if(&native_legacy_formats && at<cap) {
-        const volatile uint32_t *f=native_legacy_formats;
-        at+=(unsigned)snprintf(out+at,cap-at," fmt %u/%u/%u no %u:%08x direct %u gpu %u/%u cpu %u/%u",f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7],f[8],f[9]);
+    if(extra>=cap-at) {
+        extra=(unsigned)snprintf(out+at,cap-at,"vsync hz=%u sent=%llu late=%llu prepare calls=%u failures=%u",
+            vsyncHz,(unsigned long long)vsyncEvents[1],(unsigned long long)vsyncEvents[3],
+            native_legacy_prepare_calls,native_legacy_prepare_failures);
     }
-    return at;
+    return extra<cap-at?at+extra:cap-1;
 }
 extern "C" void sheng_backlight_display(bool on) __attribute__((weak_import));   // AppleARMBacklight.cpp
 void native_legacy_panel_confirmed(bool on) {

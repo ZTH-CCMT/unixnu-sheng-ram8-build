@@ -254,6 +254,9 @@ void buttonsThread(void *, wait_result_t) {
     unsigned retries = 0;
     unsigned gpioRetries = 0;
     uint64_t gpioDeadline = 0;
+    unsigned logSys = 0;
+    unsigned logBudget = PE_parse_boot_argn("log-sys", &logSys, sizeof logSys) && logSys == 1 ? 16u : 0u;
+    uint32_t lastDiag = 0;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     // macOS loginwindow ignores a power button press shorter than its 350 ms debounce; hold a brief tap to 420 ms so a short press sleeps.
     uint64_t powerHoldUntil = 0, powerHoldDelta = 0;
@@ -320,6 +323,19 @@ void buttonsThread(void *, wait_result_t) {
                 last = mask;
                 native_buttons_stats[3] = (int32_t)mask;
                 __atomic_fetch_add(&native_buttons_stats[2], 1, __ATOMIC_RELAXED);
+            }
+        }
+        // Retain the outcome of short volume taps between BootLog samples.
+        // No keyboard content, no per-retry spam, no logging in IRQ context.
+        if (logBudget) {
+            const uint32_t diag = levels | (unavailable << 4) | (mask << 8) | (last << 12) |
+                                  ((uint32_t)pending << 16) | ((uint32_t)gGpioArmed << 17);
+            if (diag != lastDiag) {
+                --logBudget;
+                lastDiag = diag;
+                IOLog("sheng-keys: irq=%d gpio=%u raw=%x no_read=%x send=%x ack=%x retry=%u err=%d\n",
+                      native_buttons_stats[1], gGpioArmed ? 1u : 0u, levels, unavailable, mask, last,
+                      pending ? 1u : 0u, native_buttons_stats[8]);
             }
         }
         uint64_t deadline = 0;

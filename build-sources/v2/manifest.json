@@ -93,7 +93,7 @@
     "device/package/LegacyDisplayProbe.cpp": {
       "repository": "device",
       "path": "package/LegacyDisplayProbe.cpp",
-      "sha256": "385d72d1354045cc12c5211f73ea4bdf4eddeb9a1551b3944c5c04de06073de7",
+      "sha256": "e883684d5a57adbc28c7829fa48cf86e60ef3b11ac8330ba59612d60eef25769",
       "before_sha256": "a6ba9872169de8cf7feb2d8ef645b0fd992bc1c1d3b99876982882f212faf1f5"
     },
     "device/package/ShengDp.cpp": {
@@ -219,7 +219,7 @@
     "device/package/ButtonProbe.cpp": {
       "repository": "device",
       "path": "package/ButtonProbe.cpp",
-      "sha256": "c8a409802f389c6a87f72120c513ecc8bb049211b40c96cc7dae64997d4eabc6",
+      "sha256": "1a6f438eb1172f21ceb5062494e2ad5b12e908c4d3e84fe826783343154a57dc",
       "before_sha256": "a99c153b38a26432f90b0e8d944f13a308c74aab48a13a48b50fc90f71fc43b3"
     }
   }

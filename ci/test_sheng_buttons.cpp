@@ -113,6 +113,9 @@ static void IOSleep(uint32_t mode) {
 }
 using wait_result_t=int;
 static constexpr int THREAD_UNINT=1,THREAD_AWAKENED=2,THREAD_CONTINUE_NULL=0;
+static unsigned logged, logSysArg=1;
+static bool PE_parse_boot_argn(const char*,unsigned *v,unsigned){*v=logSysArg;return true;}
+static void IOLog(const char*,...){assert(!fixtureLock.held && logged<16);++logged;}
 [[maybe_unused]] static constexpr uint64_t NSEC_PER_MSEC=1000000;
 static int current_thread(){return 0;}
 static void thread_set_thread_name(int,const char*){}
@@ -145,7 +148,7 @@ static void check(const char *why,std::vector<Edge> events,std::vector<unsigned>
     primary=&fresh;
     combined=&hid;
     INSTALL_SINK(&NativeHidInput::buttonsNotify,&hid,false);
-    now=current=nextEdge=samples=0;
+    now=current=nextEdge=samples=logged=0;
     gGpioArmed=false;gpioTries=gpioStep=gpioReads=0;
     native_buttons_stats[8]=0;
     delivered.clear();failBus=0;failDown=badDown;failUp=badUp;noBuffer=oom;noDriver=noMatch;
@@ -223,6 +226,18 @@ int main() {
     const std::vector<Edge> up={{10,4},{110,0}};
     check("idle",{}, {});
     check("volume up",up,{4,0});
+    assert(logged==3);
+    logSysArg=0;
+    check("volume, logging off",up,{4,0});
+    assert(!logged);
+    logSysArg=1;
+    {
+        std::vector<Edge> edges;
+        std::vector<unsigned> want;
+        for(unsigned i=0;i<80;i++){edges.push_back({10+10*i,i%2?0u:4u});want.push_back(i%2?0u:4u);}
+        check(nullptr,edges,want);
+        assert(logged==16);
+    }
     check("volume down",{{10,8},{90,0}},{8,0});
     check("power",{{10,2},{130,0}},{2,0});
     check("volume up read failed",{{10,4,gGpio},{110,0}},{4,0});
