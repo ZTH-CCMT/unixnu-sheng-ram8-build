@@ -51,7 +51,7 @@
     "device/board.toml": {
       "repository": "device",
       "path": "board.toml",
-      "sha256": "1bfcdd2a16e083b8194624496ce8dcc12ab80b79c88d6a4a6b106aa27e7d9d64",
+      "sha256": "33733452db8d4d2d68502b373405e102dee787cb541d59fb588346f3c4640029",
       "before_sha256": "64a76ec8329ddbe16e17f055e49a060a95559a4a9830fdd2ebddb31ff8be989e"
     },
     "device/drivers/ShengUfs/RootLayout.h": {

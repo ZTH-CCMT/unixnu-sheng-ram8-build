@@ -4,10 +4,12 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import struct
 import sys
 import tomllib
+import zlib
 
 from native_build import (
     DATA_BYTES, DUMMY_CHIP, PROFILE, RAM_BYTES, SEED_SHA, WIFI_NOTICES,
@@ -39,6 +41,28 @@ def check_plugin(plugin, pins):
         require(plugin.get(key) == value, f'Unexpected iPadOS NativeMetal {key}: {plugin.get(key)}')
 
 
+def check_compositor(addon, environment):
+    """Inspect the launchd cache in the actual packaged addon."""
+    data = addon.read_bytes()
+    require(data[:8] == b'NGPUADD2', 'Unexpected GPU addon layout')
+    at, matches = 24, []
+    for _ in range(struct.unpack_from('<I', data, 8)[0]):
+        length, _, size, packed = struct.unpack_from('<IIQQ', data, at)
+        at += 24
+        name = data[at:at + length]
+        at += (length + 7) & ~7
+        if name == b'xpc/launchd.plist\0':
+            body = zlib.decompress(data[at:at + packed])
+            require(len(body) == size and not matches, 'Unexpected launchd cache')
+            matches.append(plistlib.loads(body)['LaunchDaemons'])
+        at += (packed + 7) & ~7
+    require(len(matches) == 1, 'Missing launchd cache')
+    jobs = [j for j in matches[0].values() if j.get('Label') == 'com.apple.backboardd']
+    require(len(jobs) == 1 and environment and all(
+            jobs[0].get('EnvironmentVariables', {}).get(k) == v for k, v in environment.items()),
+            'The packed iPad compositor is missing its display settings')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--top', type=Path, required=True)
@@ -59,6 +83,8 @@ def main():
     require(int(str(board['payload']['adt']['owned_memory_size']), 0) == RAM_BYTES,
             'iPadOS 27 memory selection differs from 8 GiB')
     spec = board['payload']['runtime']
+    override = board['os_overrides'][PROFILE]['payload']['runtime']['launchd_job_environment']
+    require(set(override) == {'com.apple.backboardd'}, 'Unexpected iPad display override scope')
     require(spec['data_gib'] == 215 and spec['wifi_launchd_cache'] and spec['appsync']
             and spec['bluetooth_tool'], 'Required author runtime features differ')
     config_name = board['package']['defconfig'][PROFILE].removesuffix('_defconfig')
@@ -141,6 +167,7 @@ def main():
         require(digest(path) == item['sha256'], f'Runtime input digest differs: {key}')
         runtime_files[key] = path
     require(digest(runtime_files['data_ramdisk']) == SEED_SHA, 'Runtime repacked the original Data seed')
+    check_compositor(runtime_files['gpu_addon'], override['com.apple.backboardd'])
 
     plugin_path = tree / 'build/native-metal-plugin-ios27/NativeAdrenoMetal.bundle/gpu-build.json'
     check_plugin(json_file(plugin_path), pins)
