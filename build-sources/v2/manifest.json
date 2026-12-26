@@ -201,7 +201,7 @@
     "device/drivers/QcomDwc3/QcomDwc3.cpp": {
       "repository": "device/drivers/QcomDwc3",
       "path": "QcomDwc3.cpp",
-      "sha256": "d1d8b61d29753054bf13c9b4aa239ebb1a9095d7060f574a86ff31e1a94fab6d",
+      "sha256": "cc7343e28090b38f08b061c6b2629c58a48d4309e4788f044dddd77f45d44375",
       "before_sha256": "90a4069ebc2390f89a0ec90d90e04e4a3c84ffb9eaa7906bf372028b07bdbd45"
     }
   }

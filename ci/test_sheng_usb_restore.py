@@ -67,7 +67,7 @@ void disconnect(){
     nwrite=starts=0;
 }
 int main(){
-    int total=0,ignored=0,skipped=0,unready=0;
+    int total=0,ignored=0,skipped=0,unready=0,cold=0,changed=0;
     for (int rev=0;rev<2;rev++){
         bool reverse=rev!=0;
         fresh(reverse);
@@ -84,23 +84,26 @@ int main(){
             fresh(reverse);gRetimerSe={};gRetimerReady=gRetimerPowered=false;gRetimerMode=0xff;nwrite=0;failedAt=i;
             @BOOT@
             REQUIRE(!gSuperSpeed && (scratch[2]&9)==9);
+            if(gRetimerPowered || tlmmRegs[gpio7] || gRetimerMode!=0)cold++;
             fresh(reverse);disconnect();failedAt=i;tlmmRegs[orient]=!reverse;
             followOrientation(false); REQUIRE(!gSuperSpeed && (scratch[2]&9)==9 && !locks);
+            if(gRetimerPowered || tlmmRegs[gpio7] || gRetimerMode!=0)changed++;
             fresh(reverse);disconnect();failedAt=i; followOrientation(false); total++;
             REQUIRE(nwrite==i && !locks && native_usb_stats[32]>>16==8);
             if(gSuperSpeed || (scratch[2]&9)!=9) ignored++;
-            if(i<=num-3 && (gRetimerPowered || tlmmRegs[gpio7]!=0))unready++;
+            if(gRetimerPowered || tlmmRegs[gpio7]!=0 || gRetimerMode!=0)unready++;
             int failedReg=written[i];
             // explicit subsequent PS5169 mode request, independent of whether the
             // downgraded USB session will attempt another SuperSpeed init.
             failedAt=0;nwrite=starts=0;
             REQUIRE(retimerInit(reverse,false));
-            if(i<=num-3 && (starts!=1 || nwrite!=num))skipped++;
+            if(starts!=1 || nwrite!=num || !gRetimerPowered || gRetimerMode!=1)skipped++;
             if(i==4 && !reverse)printf("same orientation failed reg=0x%02x SS=%d UTMI=%d retry writes=%d, expected=%d\n",failedReg,gSuperSpeed,(scratch[2]&9)==9,nwrite,num);
         }
     }
-    printf("cold, same/changed orientation, DP and SS-disabled controls passed; same-orientation faults=%d SS not downgraded=%d partial powered=%d retries missing full table=%d\n",total,ignored,unready,skipped);
-    return ignored||unready||skipped ? 1:0;
+    printf("%d failures/path, inconsistent reset/power cold=%d reversed=%d same=%d, "
+           "SS not downgraded=%d incomplete retries=%d\n",total,cold,changed,unready,ignored,skipped);
+    return cold||changed||ignored||unready||skipped ? 1:0;
 }
 """
 

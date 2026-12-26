@@ -427,7 +427,15 @@ bool retimerApplyModeLocked(uint8_t mode, bool reverse, bool hostMode = false) {
     return ok;
 }
 bool retimerInit(bool reverse, bool hostMode = false) {
-    return retimerApplyModeLocked(1u, reverse, hostMode);
+    if (retimerApplyModeLocked(1u, reverse, hostMode)) return true;
+    // USB-only under the PHY mux lock. Cold init may have raised GPIO7,
+    // and the final three mode writes can fail after the table was loaded.
+    // Invalidate the programmed state even if the reset pin is unavailable.
+    if (gRetimerSe.va && (!gRetimerReady || gRetimerPowered))
+        (void)retimerSetGpio7Locked(false);
+    gRetimerPowered = false;
+    gRetimerMode = 0u;
+    return false;
 }
 // QMP USB3/DP combo PHY at 0x88e8000 in USB 3 only mode: qmp_combo_com_init and qmp_combo_usb_power_on.
 bool qmpInit(bool reverse) {
