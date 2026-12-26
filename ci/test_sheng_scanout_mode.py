@@ -28,7 +28,8 @@ def fixture(top, overlay):
                    for name in ('SHIFT', 'MASK')]
     query = block(client, 'IOReturn NativeAdrenoUserClient::query(')
     hook = 'uint32_t native_adreno_dpu_ubwc_mode(void)'
-    provider = block(dpu, hook) if hook in dpu else ''
+    provider = '\n'.join(block(dpu, fn+' {') for fn in (
+        'bool native_dpu_ubwc_ready(void)', 'bool native_adreno_dpu_ubwc_ready(void)', hook))
     consumer = block(objc, 'static inline int nm_v2_dpu_ubwc_scanout_mode(')
     # Select the device branch only in the extracted expression. Apple
     # Clang already defines TARGET_OS_IPHONE for the host SDK.
@@ -47,10 +48,9 @@ using BOOL=bool;
 #define NO false
 #define YES true
 constexpr int kIOReturnSuccess=0, kIOReturnNotReady=-1, kIOReturnBadArgument=-2;
-static bool ready;
+static struct { uint32_t publishedUbwcHbb; } gDpu9;
 static bool gUbwcLock=true, gDpu9HwLock=true;
 static int32_t native_dpu9_ubwc_mode;
-[[maybe_unused]] static bool native_dpu_ubwc_ready(){return ready;}
 @PROVIDER@
 static unsigned options;
 struct NativeAdrenoMemory {static bool memoryPressure(){return options&2u;}};
@@ -88,7 +88,11 @@ int main(){
     NmV2Device dev;
     unsigned errors=0, cases=0;
     for(int m: {2,1,0,-1,3}) for(unsigned state=0;state<8;++state) {
-        ready=state&1; gUbwcLock=state&2; gDpu9HwLock=state&4;
+        const bool ready=state&1;
+        gDpu9.publishedUbwcHbb=ready?16u:0u;
+        gUbwcLock=state&2; gDpu9HwLock=state&4;
+        const bool available=ready && gUbwcLock && gDpu9HwLock;
+        if(native_dpu_ubwc_ready()!=available || native_adreno_dpu_ubwc_ready()!=available)++errors;
         native_dpu9_ubwc_mode=m;
         const unsigned expected=ready && gUbwcLock && gDpu9HwLock && (m==1 || m==2) ? unsigned(m) : 0;
         for(options=0;options<16;++options) {

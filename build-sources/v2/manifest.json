@@ -87,7 +87,7 @@
     "device/package/ShengDpu9Backend.cpp": {
       "repository": "device",
       "path": "package/ShengDpu9Backend.cpp",
-      "sha256": "fb17eb67821caff7fdefc203b6dc2b56b9534375a4b9e376216933a7c048d004",
+      "sha256": "ca31359bcda9b332125d75d72d4d3ddcf143a6efd8a299da91a6f7c945b96e07",
       "before_sha256": "a267b0b42133ab6b176d945a71a510476e709f19e8f5c2fc3a19ae2a07493d4f"
     },
     "device/package/LegacyDisplayProbe.cpp": {
@@ -213,7 +213,7 @@
     "UniXNU/drivers/Adreno740/NativeAdrenoUserClient.cpp": {
       "repository": "UniXNU/drivers/Adreno740",
       "path": "NativeAdrenoUserClient.cpp",
-      "sha256": "f041ff6b04afff676d63350efac12635af4d753838712b713c2b733ae08ed52b",
+      "sha256": "28deeae1376a89625cc637122ed5e09d4dd1dfcc881db60ed22659abec257620",
       "before_sha256": "46a5aa0062701a3f21d9f31589d09c14ec3c50d80612e307e2a0bdadff3e9dd6"
     },
     "device/package/ButtonProbe.cpp": {

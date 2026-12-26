@@ -430,12 +430,22 @@ IOReturn NativeAdrenoUserClient::freeBo(const NativeAdrenoAbiBoFree *request)
         if(entry->memory.imported())submit_->trackImportedSurfaceUnmap(&entry->memory);
         entry->mapped_state=false;entry->mapped=0;entry->iova=0;
     }
+    // release() refuses a live reference before touching the backing. Do not
+    // take this owner's display registration away on a busy free either.
+    if(entry->imported && (entry->memory.deviceReferences() || entry->memory.quarantined())) {
+        noteFreeRefused(true,entry->handle,kIOReturnBusy);
+        return kIOReturnBusy;
+    }
+    // Once detached, a failed complete() must not let this handle consume a
+    // second import's registration on retry. Detach while the PA is pinned.
     if(entry->imported && entry->metadata_bytes==20u &&
        memcmp(entry->metadata,"UBW4",4)==0 && entry->memory.spanCount()) {
         native_adreno_clear_ubwc_surface(entry->memory.spans()[0].physical);
+        entry->metadata_bytes=0;
     } else if(entry->imported && entry->metadata_bytes==4u &&
        memcmp(entry->metadata,"UBWC",4)==0 && entry->memory.importedDescriptor()) {
         native_adreno_clear_ubwc_by_companion(entry->memory.importedDescriptor());
+        entry->metadata_bytes=0;
     }
     const size_t bytes=entry->memory.bytes();
     const IOReturn release=freed_pages_?entry->memory.releaseSystemInto(freed_pages_):entry->memory.release();
@@ -1042,6 +1052,7 @@ IOReturn NativeAdrenoUserClient::setMetadata(const NativeAdrenoAbiMetadata *requ
     if(request->reserved || request->bytes>NativeAdrenoAbiMetadataBytes)return kIOReturnBadArgument;
     Entry *entry=find(request->handle);
     if(!entry || entry->unreleasable)return kIOReturnBadArgument;
+    if(entry->imported && entry->memory.quarantined())return kIOReturnBusy;
     if(entry->imported &&
        ((request->bytes==28u && memcmp(request->text,"UBWC",4)==0) ||
         (request->bytes==20u && memcmp(request->text,"UBW4",4)==0) ||
@@ -1059,7 +1070,8 @@ IOReturn NativeAdrenoUserClient::setMetadata(const NativeAdrenoAbiMetadata *requ
         memcpy(&compHandle,request->text+4,sizeof(compHandle));
         memcpy(meta,request->text+12,sizeof(meta));
         Entry *comp=find(compHandle);
-        if(!comp || comp==entry || comp->unreleasable || !comp->imported || comp->memory.readOnly() ||
+        if(!comp || comp==entry || comp->unreleasable || !comp->imported || comp->memory.quarantined() ||
+           comp->memory.readOnly() ||
            !comp->memory.importedDescriptor() || comp->memory.bytes()<meta[3] ||
            !comp->memory.spanCount() ||
            comp->memory.spans()[0].physical==entry->memory.spans()[0].physical) {

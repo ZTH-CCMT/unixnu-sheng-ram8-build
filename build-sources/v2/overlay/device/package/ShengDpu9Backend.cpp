@@ -201,6 +201,7 @@ inline int32_t qseedRightExt(int64_t initPhase, uint32_t outLen, uint32_t step,
 }
 
 extern "C" void syncUbwcDiag(void);
+extern "C" bool native_dpu_ubwc_ready(void);
 
 // MMIO abstraction (real IODeviceMemory in kernel, mock register bank in host tests).
 struct MmioOps {
@@ -1613,7 +1614,6 @@ bool ubwcStoreEntry(uint64_t physical, void *compDesc, uint32_t totalBytes,
     if (!gUbwcLock) return false;
 #endif
     bool ok = false;
-    bool addedComp = false;
     ubwcLock();
     int emptyIdx = -1;
     bool matched = false;
@@ -1638,16 +1638,16 @@ bool ubwcStoreEntry(uint64_t physical, void *compDesc, uint32_t totalBytes,
     }
     if (!matched && emptyIdx >= 0) {
         auto &e = gUbwcEntries[emptyIdx];
+#ifndef SHENG_DPU9_HOST_TEST
+        // Acquire the registry's reference before a concurrent lookup or
+        // removal can observe it. Drop the reference outside the lock.
+        if (compDesc) static_cast<IOMemoryDescriptor *>(compDesc)->retain();
+#endif
         e = {physical, compDesc, totalBytes, pixelOffset, pixelPitch, flagPitch, 1u};
-        ++gUbwcEntryCount;
-        addedComp = (compDesc != nullptr);
+        __atomic_add_fetch(&gUbwcEntryCount, 1u, __ATOMIC_RELAXED);
         ok = true;
     }
     ubwcUnlock();
-#ifndef SHENG_DPU9_HOST_TEST
-    if (addedComp && compDesc) static_cast<IOMemoryDescriptor *>(compDesc)->retain();
-#endif
-    (void)addedComp;
     return ok;
 }
 
@@ -1670,7 +1670,7 @@ void syncUbwcDiag(void) {
     native_dpu9_stats[5] = int32_t(gDpu9.ubwc.highestBankBit);
     native_dpu9_stats[6] = int32_t(gDpu9.ubwcErrors.totalEvents);
     native_dpu9_stats[7] = int32_t(gDpu9.vfpDcsCount);
-    native_dpu9_ubwc_diag[0] = __atomic_load_n(&gDpu9.publishedUbwcHbb, __ATOMIC_ACQUIRE) ? 1u : 0u;
+    native_dpu9_ubwc_diag[0] = native_dpu_ubwc_ready() ? 1u : 0u;
     native_dpu9_ubwc_diag[1] = gDpu9.ubwcDecVer;
     native_dpu9_ubwc_diag[2] = gDpu9.ubwcMdss144;
     native_dpu9_ubwc_diag[3] = gDpu9.ubwcCtrl2;
@@ -1756,7 +1756,11 @@ void sheng_dpu9_release_dma45(void) {
 }
 
 bool native_dpu_ubwc_ready(void) {
-    return __atomic_load_n(&gDpu9.publishedUbwcHbb, __ATOMIC_ACQUIRE) != 0u;
+    if (!__atomic_load_n(&gDpu9.publishedUbwcHbb, __ATOMIC_ACQUIRE)) return false;
+#ifndef SHENG_DPU9_HOST_TEST
+    if (!gUbwcLock || !gDpu9HwLock) return false;
+#endif
+    return true;
 }
 
 bool native_adreno_dpu_ubwc_ready(void) {
@@ -1765,9 +1769,6 @@ bool native_adreno_dpu_ubwc_ready(void) {
 
 uint32_t native_adreno_dpu_ubwc_mode(void) {
     if (!native_dpu_ubwc_ready()) return 0u;
-#ifndef SHENG_DPU9_HOST_TEST
-    if (!gUbwcLock || !gDpu9HwLock) return 0u;
-#endif
     const int32_t mode = __atomic_load_n(&native_dpu9_ubwc_mode, __ATOMIC_ACQUIRE);
     return (mode == 1 || mode == 2) ? uint32_t(mode) : 0u;
 }
@@ -1840,7 +1841,7 @@ void native_adreno_clear_ubwc_surface(uint64_t first_pa) {
     ubwcLock();
     for (auto &e : gUbwcEntries) {
         if (e.physical == first_pa && !e.compDesc && e.users) {
-            if (!--e.users) { e = {}; if (gUbwcEntryCount) --gUbwcEntryCount; }
+            if (!--e.users) { e = {}; __atomic_sub_fetch(&gUbwcEntryCount, 1u, __ATOMIC_RELAXED); }
             break;
         }
     }
@@ -1858,7 +1859,7 @@ void native_adreno_clear_ubwc_by_companion(void *companion_desc) {
     for (auto &e : gUbwcEntries) {
         if (e.compDesc == companion_desc) {
             e = {};
-            if (gUbwcEntryCount) --gUbwcEntryCount;
+            __atomic_sub_fetch(&gUbwcEntryCount, 1u, __ATOMIC_RELAXED);
             found = true;
             break;
         }
@@ -1893,6 +1894,9 @@ bool native_dpu_retain_ubwc_companion(uint64_t anchor_pa, void **out_comp,
     for (const auto &e : gUbwcEntries) {
         if (e.physical == anchor_pa) {
             comp = e.compDesc;
+            // A paired lookup transfers a prepared reference to the caller.
+            // Layout-only callers use native_dpu_query_ubwc_surface instead.
+            if (comp && !out_comp) break;
             total = e.totalBytes;
             off = e.pixelOffset;
             pitch = e.pixelPitch;
