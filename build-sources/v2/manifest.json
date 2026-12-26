@@ -219,7 +219,7 @@
     "device/package/ButtonProbe.cpp": {
       "repository": "device",
       "path": "package/ButtonProbe.cpp",
-      "sha256": "1a6f438eb1172f21ceb5062494e2ad5b12e908c4d3e84fe826783343154a57dc",
+      "sha256": "270243d4f9df39319ee1a932f98e938de19307d65b67de9dbf19ef7208698c7d",
       "before_sha256": "a99c153b38a26432f90b0e8d944f13a308c74aab48a13a48b50fc90f71fc43b3"
     },
     "device/package/AppleARMBacklight.cpp": {

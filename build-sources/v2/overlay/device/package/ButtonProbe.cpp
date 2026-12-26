@@ -46,6 +46,25 @@ br_arbiter gArb;
 int gPon = -1, gGpio = -1;
 uint32_t gApids;
 volatile uint32_t gEvents;
+// Preserve an unambiguous volume tap if both PMIC interrupts precede
+// the worker's next sample. No queue, extra bus reads or timer in the IRQ.
+// Low nibble: 4/8 per volume key, bit 1 for a pair, 1 for an invalid batch.
+constexpr uint64_t kBadBatch = 1, kPair = 2, kBits = 15;
+uint64_t gVolumeBatch, gVolumeMin, gVolumeMax;
+void noteVolumeEdge(uint32_t key) {
+    uint64_t prior = __atomic_load_n(&gVolumeBatch, __ATOMIC_ACQUIRE);
+    uint64_t next = kBadBatch;
+    if (key == kReportVolumeUp || key == kReportVolumeDown) {
+        const uint64_t now = mach_absolute_time();
+        const uint64_t dt = now - (prior >> 4);
+        if (!prior) next = (now << 4) | key;
+        else if ((prior & kBits) == key && dt >= gVolumeMin && dt <= gVolumeMax)
+            next = (now << 4) | key | kPair;
+    }
+    // An overlapping sample, receiver change or interrupt breaks the pair.
+    if (!__atomic_compare_exchange_n(&gVolumeBatch, &prior, next, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&gVolumeBatch, kBadBatch, __ATOMIC_RELEASE);
+}
 bool gGpioArmed; // Worker only. The IRQ handler always acknowledges the physical APID it owns.
 using ReportSink = bool (*)(OSObject *, uint32_t);
 // Set by sheng_buttons_sleep_check when the power key woke the system: the thread then reports neither that press nor its release.
@@ -77,11 +96,13 @@ bool buttonTargetGone(uint64_t registration) {
     IOLockUnlock(lock);
     return gone;
 }
-bool sendButtons(uint32_t mask, uint64_t &registration) {
+bool sendButtons(uint32_t mask, uint64_t &registration, bool paired = false) {
     IOLock *lock = __atomic_load_n(&gButtonLock, __ATOMIC_ACQUIRE);
     if (!lock) return false;
     IOLockLock(lock);
-    const ButtonSink *selected = buttonTarget(registration);
+    // Never replay a completed tap across a receiver switch or a newer IRQ.
+    const ButtonSink *selected = paired && __atomic_load_n(&gVolumeBatch, __ATOMIC_ACQUIRE)
+                               ? nullptr : buttonTarget(registration);
     const ButtonSink target = selected ? *selected : ButtonSink{};
     if (target.owner) target.owner->retain();
     IOLockUnlock(lock);
@@ -140,6 +161,7 @@ int armPeripheral(int apid, uint8_t bits, unsigned retries = 3) {
 // external abort (int-227 panicked reading ACC_ENABLE of APIDs it did not own).
 void buttonsIrq(void *) {
     bool ours = false;
+    uint32_t volume = 0;
     for (uint32_t word = 0; word * 32 < gApids; ++word) {
         uint32_t pending = gIntr.va[word];
         while (pending) {
@@ -153,7 +175,10 @@ void buttonsIrq(void *) {
             }
             const uint32_t status = *apidReg(apid, kIrqStatus);
             *apidReg(apid, kIrqClear) = status;
-            if (status) br_write8(gChn.va, apid, kLatchedClr, (uint8_t)status);
+            const bool cleared = status && !br_write8(gChn.va, apid, kLatchedClr, (uint8_t)status);
+            if (!cleared || ours) volume = 0;
+            else if (apid == gGpio && status == kGpioBit) volume = kReportVolumeUp;
+            else if (apid == gPon && status == kResinBit) volume = kReportVolumeDown;
             ours = true;
         }
     }
@@ -171,6 +196,7 @@ void buttonsIrq(void *) {
         return;
     }
     idle = 0;
+    noteVolumeEdge(volume);
     native_buttons_stats[1] = native_buttons_stats[1] + 1;
     __atomic_fetch_add(&gEvents, 1, __ATOMIC_RELEASE);
     thread_wakeup((event_t)&gEvents);
@@ -218,6 +244,9 @@ bool setup() {
     gPon = findApid(kPonPpid); gGpio = findApid(kGpioPpid);
     native_buttons_stats[4] = gPon; native_buttons_stats[5] = gGpio;
     if (gPon < 0) {fail(4, -2); return false;}
+    // These bounds only filter fully missed taps, never delay normal keys.
+    nanoseconds_to_absolutetime(16ull * NSEC_PER_MSEC, &gVolumeMin);
+    nanoseconds_to_absolutetime(250ull * NSEC_PER_MSEC, &gVolumeMax);
     int rc = armPeripheral(gPon, kPowerBit | kResinBit);
     if (rc) {fail(5, rc); return false;}   // stats[8]: (step << 2) | rc, the peripheral's first failing command
     if (gGpio >= 0) armVolumeUp();
@@ -251,6 +280,7 @@ void buttonsThread(void *, wait_result_t) {
     uint64_t registration = 0;
     uint32_t retired = 0;
     bool pending = false;
+    bool idleSample = false;
     unsigned retries = 0;
     unsigned gpioRetries = 0;
     uint64_t gpioDeadline = 0;
@@ -275,6 +305,7 @@ void buttonsThread(void *, wait_result_t) {
                 gpioDeadline = mach_absolute_time() + delta;
             }
         }
+        const uint64_t batch = __atomic_exchange_n(&gVolumeBatch, 0, __ATOMIC_ACQ_REL);
         const uint32_t unavailable = pressed(levels);
         if (buttonTargetGone(registration)) {
             // The retired service owns its own cancellation. Do not turn a
@@ -315,6 +346,20 @@ void buttonsThread(void *, wait_result_t) {
             }
         }
 #endif
+        // Only a clean idle -> same-key pair -> clean idle is recoverable.
+        // A failed DOWN is discarded. An accepted DOWN uses the normal UP
+        // and retry path on the same HID service, including failed UP.
+        const uint32_t tap = uint32_t(batch & (kReportVolumeUp | kReportVolumeDown));
+        const bool idle = !mask && !levels && !unavailable && !retired && !swallow;
+        const bool paired = idleSample && idle && !last && !pending && (batch & kPair) &&
+            (tap != kReportVolumeUp || gGpioArmed) && mach_absolute_time() - (batch >> 4) <= gVolumeMax &&
+            __atomic_load_n(&gEvents, __ATOMIC_ACQUIRE) == seen;
+        const bool accepted = paired && sendButtons(tap, registration, true);
+        if (accepted) {
+            last = tap;
+            native_buttons_stats[3] = (int32_t)last;
+            __atomic_fetch_add(&native_buttons_stats[2], 1, __ATOMIC_RELAXED);
+        }
         // Re-sample on every attempt. Even if a rejected DOWN is followed
         // by a physical UP, submit the neutral report, never a stale DOWN.
         if (mask != last || (pending && !(unavailable & (levels ^ last)))) {
@@ -325,17 +370,19 @@ void buttonsThread(void *, wait_result_t) {
                 __atomic_fetch_add(&native_buttons_stats[2], 1, __ATOMIC_RELAXED);
             }
         }
+        // A successful release establishes idle for the next tap.
+        idleSample = idle && !last && !pending;
         // Retain the outcome of short volume taps between BootLog samples.
         // No keyboard content, no per-retry spam, no logging in IRQ context.
         if (logBudget) {
             const uint32_t diag = levels | (unavailable << 4) | (mask << 8) | (last << 12) |
                                   ((uint32_t)pending << 16) | ((uint32_t)gGpioArmed << 17);
-            if (diag != lastDiag) {
+            if (diag != lastDiag || paired) {
                 --logBudget;
                 lastDiag = diag;
-                IOLog("sheng-keys: irq=%d gpio=%u raw=%x no_read=%x send=%x ack=%x retry=%u err=%d\n",
+                IOLog("sheng-keys: irq=%d gpio=%u raw=%x no_read=%x send=%x ack=%x retry=%u err=%d pair=%x ok=%u\n",
                       native_buttons_stats[1], gGpioArmed ? 1u : 0u, levels, unavailable, mask, last,
-                      pending ? 1u : 0u, native_buttons_stats[8]);
+                      pending ? 1u : 0u, native_buttons_stats[8], paired ? tap : 0u, accepted ? 1u : 0u);
             }
         }
         uint64_t deadline = 0;
@@ -393,6 +440,7 @@ extern "C" int sheng_buttons_sleep_check(void) {
     }
     __asm__ volatile("dsb sy" ::: "memory");
     if (wake) {
+        __atomic_store_n(&gVolumeBatch, kBadBatch, __ATOMIC_RELEASE);
         __atomic_store_n(&gSwallowPower, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&gWakeUserActive, 1, __ATOMIC_RELEASE);
     }
@@ -419,6 +467,7 @@ extern "C" void native_buttons_set_report_sink(ReportSink sink, OSObject *owner,
     // IOService keeps the registration owner alive through stop().
     // An in-flight callback retains it independently under the same lock.
     slot = sink ? ButtonSink{owner, sink, ++gNextRegistration} : ButtonSink{};
+    __atomic_store_n(&gVolumeBatch, kBadBatch, __ATOMIC_RELEASE);
     IOLockUnlock(lock);
     __atomic_fetch_add(&gEvents, 1, __ATOMIC_RELEASE);
     thread_wakeup((event_t)&gEvents);

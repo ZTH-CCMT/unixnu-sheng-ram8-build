@@ -30,11 +30,21 @@ using event_t=volatile void*;
 static void thread_wakeup(event_t){assert(!fixtureLock.held);}
 static void IOSleep(uint32_t);
 static int32_t native_buttons_stats[10];
+static uint64_t mach_absolute_time();
 #include "state.inc"
 #include "binding.inc"
 
-struct Edge {unsigned at, mask; int failedBus=0;};
+struct Edge {
+    unsigned at, mask;
+    int failedBus=0;
+    bool deferWorker=false;
+    unsigned workerDelay=0;
+    bool failClear=false;
+};
 static unsigned now, current, nextEdge, samples;
+static uint64_t mach_absolute_time(){return now;}
+static constexpr uint64_t NSEC_PER_MSEC=1000000;
+static void nanoseconds_to_absolutetime(uint64_t ns,uint64_t *ticks){*ticks=ns/NSEC_PER_MSEC;}
 static uint64_t due;
 static int failBus, failDown, failUp, noBuffer, noDriver, errors;
 static std::vector<Edge> irq;
@@ -66,7 +76,11 @@ static int modelRead(volatile uint32_t*,br_arbiter*,int apid,uint8_t reg,uint8_t
     *dst=apid==gPon ? ((current&2?128:0)|(current&8?64:0)) : (current&4?0:1);
     return 0;
 }
-static int modelWrite(volatile uint32_t*,int apid,uint8_t reg,uint8_t) {return command(apid,reg);}
+static bool badClear;
+static int modelWrite(volatile uint32_t*,int apid,uint8_t reg,uint8_t) {
+    if(badClear && reg==kLatchedClr)return 2;
+    return command(apid,reg);
+}
 #define br_read8 modelRead
 #define br_write8 modelWrite
 #include "sample.inc"
@@ -116,20 +130,48 @@ static constexpr int THREAD_UNINT=1,THREAD_AWAKENED=2,THREAD_CONTINUE_NULL=0;
 static unsigned logged, logSysArg=1;
 static bool PE_parse_boot_argn(const char*,unsigned *v,unsigned){*v=logSysArg;return true;}
 static void IOLog(const char*,...){assert(!fixtureLock.held && logged<16);++logged;}
-[[maybe_unused]] static constexpr uint64_t NSEC_PER_MSEC=1000000;
 static int current_thread(){return 0;}
 static void thread_set_thread_name(int,const char*){}
 static void clear_wait(int,int){}
 static void assert_wait(event_t,int){due=UINT64_MAX;}
 [[maybe_unused]] static void assert_wait_deadline(event_t,int,uint64_t end){due=end;}
-[[maybe_unused]] static uint64_t mach_absolute_time(){return now;}
-[[maybe_unused]] static void nanoseconds_to_absolutetime(uint64_t ns,uint64_t *ticks){*ticks=ns/NSEC_PER_MSEC;}
 struct IOService { static struct IOPMrootDomain *getPMRootDomain(){return nullptr;} };
 struct IOPMrootDomain { void requestUserActive(void*,const char*){} };
 struct Done {};
+// A busy worker may miss both transitions even though the PMIC interrupt
+// handler acknowledged each of them. Drive the actual APID status path.
+static void raiseButtonIrq(unsigned changed) {
+    assert(gPon==1 && gGpio==2 && !intrRegs[0]);
+    if(changed & 10) {
+        intrRegs[0] |= 1u<<gPon;
+        *apidReg(gPon,kIrqStatus)=((changed&2)?kPowerBit:0)|((changed&8)?kResinBit:0);
+    }
+    if(changed & 4) {
+        intrRegs[0] |= 1u<<gGpio;
+        *apidReg(gGpio,kIrqStatus)=kGpioBit;
+    }
+    const unsigned n=gEvents;
+    buttonsIrq(nullptr);
+    assert(gEvents==n+1);
+    intrRegs[0]=0;
+}
 static void thread_block(int) {
     assert(due>now && samples<512);
     if(nextEdge<irq.size() && irq[nextEdge].at<=due) {
+        if(irq[nextEdge].deferWorker) {
+            for(;;) {
+                assert(nextEdge<irq.size());
+                const auto &e=irq[nextEdge++];
+                now=e.at;
+                badClear=e.failClear;
+                raiseButtonIrq(current^e.mask);
+                badClear=false;
+                current=e.mask;
+                if(e.failedBus==-1)INSTALL_SINK(&NativeHidInput::buttonsNotify,primary,true);
+                if(!e.deferWorker) {failBus=e.failedBus;now+=e.workerDelay;break;}
+            }
+            return;
+        }
         const auto &e=irq[nextEdge++]; now=e.at; current=e.mask; failBus=e.failedBus;
         if(e.failedBus==-1)INSTALL_SINK(&NativeHidInput::buttonsNotify,primary,true);
         if(e.failedBus==-2)INSTALL_SINK(nullptr,primary,true);
@@ -159,7 +201,8 @@ static void check(const char *why,std::vector<Edge> events,std::vector<unsigned>
     assert(fresh.refs==1 && hid.refs==1 && !gDedicated.owner && !gCombined.owner);
     bool ok=delivered==want && (int)delivered.size()==native_buttons_stats[2];
     if(events.empty() || (events.size()==2 && !events.front().failedBus && !events.back().failedBus && !badDown && !badUp && !oom && !noMatch))
-        if(!swallow && !XNU_TARGET_OS_OSX && !gpioFault) ok &= samples==events.size()+1;
+        if(!swallow && !XNU_TARGET_OS_OSX && !gpioFault && (events.empty()||!events.front().deferWorker))
+            ok &= samples==events.size()+1;
     if(why || !ok) {
         std::printf("%s %s: HID",ok?"PASS":"FAIL",why?why:"stress");
         for(auto m:delivered)std::printf(" %u",m);
@@ -251,6 +294,32 @@ int main() {
     check("no stale down",{{10,4},{11,0}},{0},1);
     check("driver unavailable",up,{},0,0,0,1000);
     check("wake key swallowed",{{10,2},{50,0},{100,4},{120,0}},{4,0},0,0,0,0,1);
+    check("two IRQs in one worker turn, volume up",{{10,4,0,true},{70,0}},{4,0});
+    check("two IRQs in one worker turn, volume down",{{10,8,0,true},{110,0}},{8,0});
+    check("paired tap after regular tap",{{10,4},{90,0},{140,4,0,true},{210,0}},{4,0,4,0});
+    check("paired release retries",{{10,4,0,true},{70,0}},{4,0},0,5);
+    check("no stale down after rejection",{{10,4,0,true},{70,0}},{},1);
+    check("dropped acknowledgment",{{10,8,0,true,0,true},{110,0}},{});
+    check("second acknowledgment fails",{{10,4,0,true},{110,0,0,false,0,true}},{});
+    check("replaced receiver",{{10,8,-1,true},{110,0}},{});
+    check("late dispatch",{{10,4,0,true},{60,0,0,false,251}},{});
+    check("read unavailable during pair",{{10,4,0,true},{70,0,gGpio}},{});
+    check("key still held",{{10,4,0,true},{60,0,0,true},{90,4},{240,0}},{4,0});
+    check("four transitions are ambiguous",{{10,4,0,true},{40,0,0,true},{65,4,0,true},{120,0}},{});
+    check("moving between buttons",{{10,4,0,true},{50,8,0,true},{100,0}},{});
+    check("short electrical glitch",{{10,4,0,true},{11,0}},{});
+    check("power must not be invented",{{10,2,0,true},{70,0}},{});
+    check("ambiguous chord",{{10,12,0,true},{70,0}},{});
+    unsigned pairs=0;
+    for(unsigned key: {4u,8u}) for(unsigned delay: {0u,1u,50u,249u,250u,251u,1000u}) {
+        for(unsigned duration=1;duration<=300;++duration) {
+            bool good=duration>=16 && duration<=250 && delay<=250;
+            check(nullptr,{{10,key,0,true},{10+duration,0,0,false,delay}},
+                  good?std::vector<unsigned>{key,0}:std::vector<unsigned>{});
+            ++pairs;
+        }
+    }
+    std::printf("%u volume pulse and dispatch timing cases, %d errors\n",pairs,errors);
     if(errors)return 1;
     unsigned count=0;
     for(unsigned mask: {2u,4u,8u,12u}) for(int bus: {0,gPon,gGpio}) {
