@@ -30,7 +30,10 @@ def fixture(top, overlay):
     hook = 'uint32_t native_adreno_dpu_ubwc_mode(void)'
     provider = block(dpu, hook) if hook in dpu else ''
     consumer = block(objc, 'static inline int nm_v2_dpu_ubwc_scanout_mode(')
-    eligible = block(objc, 'const BOOL producerEligible =', ';')
+    # Select the device branch only in the extracted expression. Apple
+    # Clang already defines TARGET_OS_IPHONE for the host SDK.
+    eligible = block(objc, 'const BOOL producerEligible =', ';').replace(
+        '#if TARGET_OS_IPHONE', '#if 1')
     src = r'''
 #define _CRT_SECURE_NO_WARNINGS 1
 #include <initializer_list>
@@ -43,7 +46,6 @@ using IOReturn=int;
 using BOOL=bool;
 #define NO false
 #define YES true
-#define TARGET_OS_IPHONE 1
 constexpr int kIOReturnSuccess=0, kIOReturnNotReady=-1, kIOReturnBadArgument=-2;
 static bool ready;
 static bool gUbwcLock=true, gDpu9HwLock=true;
