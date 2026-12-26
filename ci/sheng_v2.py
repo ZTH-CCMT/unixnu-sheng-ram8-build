@@ -91,6 +91,8 @@ def main():
             '--check', '--no-deps', cwd=core, env=env)
         return
     require(sys.platform == 'darwin', 'Native compilation requires macOS')
+    sys.path.insert(0, str(core / 'kits/XnuPrelink'))
+    import sheng_audio
     from v2_evidence import touch_evidence
     notices = top / 'firmware-notices'
     for name, notice in WIFI_NOTICES.items():
@@ -98,12 +100,23 @@ def main():
     gpu_source_sha = gpu_source_identity(core)
     # Firmware uses the physical RAM SKU. The ADT grants XNU only 8 GiB.
     env.pop('UNIXNU_FIRMWARE_DEFINES')
+    # Release normally fetches this same pinned file before building the board.
+    # Resolve the sheng IOAudio2 targets first, then let release reuse the cache.
+    run(sys.executable, '-B', core / 'unixnu', 'ipsw', 'fetch', 'KernelCache',
+        '-D', device, *common, cwd=core, env=env)
+    stock = core / 'out/ipsw/24A446/kernelcache.decompressed'
+    slide = int(json_file(device / 'scripts/legacy-display-24A446.json')['collection_slide'], 16)
+    audio = core / 'out/sheng-ioa2-24A446'
+    targets = sheng_audio.prepare(core / 'drivers/NativeIOA2Audio', audio, stock, slide)
+    env.update(NATIVE_IOA2_AUDIO_DIR=str(audio), UNIXNU_KERNELCACHE_DECOMPRESSED=str(stock),
+               UNIXNU_KERNELCACHE=str(stock))
     run('bash', device / 'scripts/package.sh', '--unixnu', core, '--ram', '16gb',
         '--page-size', '16k', *common, cwd=device, env=env)
     staged_sources(top, receipt)
     boot = work / 'boot/boot.img'
     payload = work / 'payload/payload.img'
     kernel = work / 'kernel/kernel.macho'
+    sheng_audio.verify(kernel, targets)
     manifest = work / 'package.manifest.json'
     records = json_file(manifest)
     require(records['os_profile'] == PROFILE, 'Author manifest selected another OS')
