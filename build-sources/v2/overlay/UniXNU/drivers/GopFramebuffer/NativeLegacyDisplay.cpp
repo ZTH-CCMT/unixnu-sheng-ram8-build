@@ -1363,6 +1363,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
     }
     void startDirect() {
+        // The firmware buffer may have changed while this service was stopped.
+        shadowValid=false;
         unsigned mode=2;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
         if(mode<2 || !directBankReady() || !primary) {
             publishOneLayer();removeProperty("IOMFBDisableFlip");return;
@@ -2799,6 +2801,12 @@ public:
         stopVsync();
         mdp=nullptr;
         OSSafeReleaseNULL(mdpMap);
+        if(shadow) {
+            IOFreeAligned(shadow,shadowBytes);
+            shadow=nullptr;
+            shadowBytes=0;
+            shadowValid=false;
+        }
         if(directPages){IOFreeData(directPages,size_t(directPagesCap?directPagesCap:8192u)*sizeof(uint64_t));directPages=nullptr;directPagesCap=0;}
         if(ml) {
             if(ml->planLock){IOSimpleLockFree(ml->planLock);ml->planLock=nullptr;}

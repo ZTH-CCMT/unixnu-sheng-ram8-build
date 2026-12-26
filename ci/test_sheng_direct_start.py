@@ -145,7 +145,24 @@ static void native_adreno_register_display_wake(void (*)(), void *){std::abort()
 static uint64_t native_legacy_e1_stats[1];
 struct NativeLegacyDisplay;
 static NativeLegacyDisplay *gDirectDisplay;
-struct NativeLegacyDisplay {
+static size_t shadowOutstanding;
+static unsigned shadowFrees;
+[[maybe_unused]] static void IOFreeAligned(void *p,size_t size) {
+    assert(p && shadowOutstanding && size==shadowOutstanding);
+    std::free(p);
+    shadowOutstanding=0;
+    ++shadowFrees;
+}
+struct IOMobileFramebufferLegacy {
+    virtual void free() {}
+};
+struct NativeLegacyDisplay : IOMobileFramebufferLegacy {
+    void *shadow=nullptr;
+    uint64_t shadowBytes=0;
+    bool shadowValid=false, logicalPM=false;
+    IOMemoryMap *bootMapping=nullptr;
+    void stopVsync(){}
+    void PMstop(){std::abort();}
     struct MultiLayerState {
         unsigned maxLayers, slotMask;
         bool ubwcEnabled, yuvEnabled, fp16Enabled, tenBitEnabled;
@@ -195,14 +212,15 @@ struct NativeLegacyDisplay {
 
     @ACCESS@
 
+    @FREE@
+
     void dispose() {
-        if(ml){IOSimpleLockFree(ml->planLock); IOFree(ml,sizeof *ml);}
-        if(directPages)IOFreeData(directPages,size_t(directPagesCap)*sizeof *directPages);
         work.removeEventSource(latchTimer);
         work.removeEventSource(fenceTimer);
-        OSSafeReleaseNULL(latchTimer); OSSafeReleaseNULL(fenceTimer); OSSafeReleaseNULL(mdpMap);
+        OSSafeReleaseNULL(latchTimer); OSSafeReleaseNULL(fenceTimer);
         if(backendActive)gDpuBackendOps->stop(gDpuBackendOps->context);
         if(t.claimed)releaseScanoutClaim();
+        free();
     }
 };
 static bool start(void *, uint32_t w, uint32_t h, uint32_t hz) {
@@ -236,7 +254,9 @@ static void check(bool sheng,int layers,Failure fault,Path path,unsigned n=1) {
     auto *owner=sheng && fault==ClaimDenied ? &previous : nullptr;
     gDirectDisplay=owner;
     NativeLegacyDisplay d{};
+    d.shadowValid=true;
     d.startDirect();
+    assert(!d.shadowValid);
     assert(!t.ticket && t.ticketEnds==int(sheng && t.starts && fault!=NoWorker));
     assert(t.accessAttempts==int(sheng && (t.starts || fault==AccessDenied)));
     if(sheng && (fault==NoStart || fault==AccessDenied))
@@ -302,6 +322,14 @@ static bool checkBank(bool sheng, uint32_t state, bool ready) {
 }
 
 int main() {
+    NativeLegacyDisplay copied{};
+    copied.shadowBytes=shadowOutstanding=3048u*2032u*4u;
+    copied.shadow=std::malloc(copied.shadowBytes);
+    assert(copied.shadow);
+    copied.shadowValid=true;
+    copied.free();
+    assert(!shadowOutstanding && shadowFrees==1 && !copied.shadow && !copied.shadowBytes && !copied.shadowValid);
+    std::puts("PASS differential copy: released aligned 3048x2032 shadow exactly once");
     // Sheng never uses the raw VIG mapping. Refusing that unrelated
     // allocation must not cost a whole boot of managed scanout.
     check(true,-1,NoMemory,Managed,4);
@@ -356,10 +384,13 @@ def main():
     begin = source.index('    struct ScanoutAccess {')
     end = source.index('\n    };', begin) + len('\n    };')
     access = source[begin:end]
+    begin = source.index('    void free() override {')
+    free = source[begin:source.index('\n    }', begin) + len('\n    }')]
     with tempfile.TemporaryDirectory(prefix='sheng-start-') as folder:
         cpp = Path(folder) / 'start.cpp'
         exe = cpp.with_suffix('.exe' if os.name == 'nt' else '')
-        cpp.write_text(HARNESS.replace('@METHOD@', method).replace('@ACCESS@', access), encoding='utf8')
+        cpp.write_text(HARNESS.replace('@METHOD@', method).replace('@ACCESS@', access).replace('@FREE@', free),
+                       encoding='utf8')
         subprocess.run(['clang++', '-std=c++17', '-O1', '-Wall', '-Wextra', '-Werror',
                         '-Wno-pointer-bool-conversion', '-Wno-ignored-attributes', '-UNDEBUG',
                         '-I', gop, cpp, '-o', exe], check=True)
