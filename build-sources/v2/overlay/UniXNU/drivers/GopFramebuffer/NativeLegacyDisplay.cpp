@@ -774,6 +774,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         // A queue timeout does not retract a CTL write. Protect every
         // possibly scanned mapping until the next confirmed replacement.
         uint32_t cancelledMask;
+        bool retiring;
         bool restoringScanout;
         bool wakeRetryPending;
         unsigned wakeRetryCount;
@@ -879,6 +880,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(!ml || !request)return;
         const uint64_t us=nowUs(),mt=mach_absolute_time();
         const IOInterruptState st=mlLock();
+        if(ml->retiring){mlUnlock(st);return;}
         int slot=-1;
         for(unsigned i=0;i<MultiLayerState::kPlanSlots;++i) {
             if(ml->plans[i].valid && ml->plans[i].request==request){slot=int(i);break;}
@@ -1282,15 +1284,18 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
         const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
-        if(ops) {
+        const bool requireBackend=(&sheng_display_standby_can_scanout!=nullptr);
+        const bool claimed=requireBackend && claimScanout(ops);
+        if(ops && (!requireBackend || claimed)) {
             uint32_t w=0,h=0;getDisplayDimensions(&w,&h);
-            if(ops->start && ops->start(ops->context,w,h,vsyncHz?vsyncHz:native_legacy_refresh_hz())) {
+            ScanoutAccess access;
+            if(ops->start && (!requireBackend || access.begin()) &&
+               ops->start(ops->context,w,h,vsyncHz?vsyncHz:native_legacy_refresh_hz())) {
                 backendActive=true;
             }
         }
         // On sheng, limiting composition to one layer must not bypass the
         // board's clock gates, FLUSH checks or mapping lifetime protection.
-        const bool requireBackend=(&sheng_display_standby_can_scanout!=nullptr);
         unsigned dpuLayers=0;
         const bool hasDpuLayersArg=PE_parse_boot_argn("dpu-layers",&dpuLayers,sizeof(dpuLayers));
         if(!hasDpuLayersArg)dpuLayers=(backendActive && ops)?nativeDpuBackendDefaultLayers(ops):1u;
@@ -1304,13 +1309,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             directPages=nullptr;directPagesCap=0u;
             if(backendActive && ops && ops->stop)ops->stop(ops->context);
             backendActive=false;
+            if(claimed)releaseScanoutClaim();
             loop->removeEventSource(latchTimer);
             loop->removeEventSource(fenceTimer);
             OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
             mdp=nullptr;
             publishOneLayer();removeProperty("IOMFBDisableFlip");
         };
-        if(requireBackend && !wantMulti){useBootMapping();return;}
+        if(requireBackend && (!claimed || !wantMulti)){useBootMapping();return;}
         directPages=static_cast<uint64_t *>(IOMallocData(size_t(pagesCap)*sizeof(uint64_t)));
         if(!directPages){useBootMapping();return;}
         directPagesCap=pagesCap;
@@ -1493,6 +1499,73 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         mdp[kCtlFlush/4]=0x3;
         __asm__ volatile("dsb sy" ::: "memory");
         if(__atomic_load_n(&gopHwVblank,__ATOMIC_ACQUIRE) && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(true);
+    }
+    // Driver teardown has no timer after stopVsync(). Do not release a
+    // mapping on a void flip, or clear the backend's busy set on timeout.
+    // This board has one internal scanout. At most one retired set of
+    // references can survive its owner. No work loop or request survives.
+    static inline unsigned scanoutOwner=0; // 0 free, 1 exclusive, 2 awaiting blank
+    static inline DirectSlot stoppedSlots[MultiLayerState::kMaxSlots]={};
+    static inline const NativeDpuBackendOps *stoppedBackend=nullptr;
+    static void releaseScanoutClaim() {
+        __atomic_store_n(&scanoutOwner,0u,__ATOMIC_RELEASE);
+    }
+    static void releaseMapping(unsigned k,DirectSlot &s) {
+        if(!s.surface)return;
+        if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(k,0u);
+        if(s.compMemory){s.compMemory->complete();OSSafeReleaseNULL(s.compMemory);}
+        else if(s.memory)s.memory->complete();
+        OSSafeReleaseNULL(s.memory);
+        OSSafeReleaseNULL(s.surface);
+        s={};
+    }
+    static bool confirmStopped(const NativeDpuBackendOps *ops) {
+        if(!ops || !ops->blank || !ops->pollLatched)return false;
+        {
+            ScanoutAccess access;
+            if(!access.begin() || !ops->blank(ops->context,true))return false;
+        }
+        for(unsigned attempt=0;attempt<50;++attempt) {
+            if(attempt)IOSleep(1);
+            ScanoutAccess access;
+            if(!access.begin())return false;
+            uint64_t stamp=0;
+            if(ops->pollLatched(ops->context,&stamp))return true;
+        }
+        return false;
+    }
+    static bool claimScanout(const NativeDpuBackendOps *ops) {
+        unsigned state=0;
+        if(__atomic_compare_exchange_n(&scanoutOwner,&state,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return true;
+        if(state!=2u || !__atomic_compare_exchange_n(&scanoutOwner,&state,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+            return false;
+        // start() resets the previous backend's frame and FLUSH history.
+        // Drain it first, with fresh confirmation even after a restart.
+        if(ops!=stoppedBackend || !confirmStopped(ops)) {
+            __atomic_store_n(&scanoutOwner,2u,__ATOMIC_RELEASE);
+            return false;
+        }
+        for(unsigned k=0;k<MultiLayerState::kMaxSlots;++k)releaseMapping(k,stoppedSlots[k]);
+        if(ops->stop)ops->stop(ops->context);
+        stoppedBackend=nullptr;
+        // The last confirmed frame is black. The first confirmed visible
+        // swap must reopen input even if the previous PM owner was asleep.
+        gPanelBlanked=true;
+        return true;
+    }
+    bool detachScanout(const NativeDpuBackendOps *ops) {
+        uint32_t pending=0;
+        for(unsigned k=0;k<MultiLayerState::kMaxSlots;++k) {
+            if(ml->slots[k].surface && isSlotPinned(int(k)))pending|=1u<<k;
+        }
+        if(!pending || confirmStopped(ops))return true;
+        for(unsigned k=0;k<MultiLayerState::kMaxSlots;++k) {
+            if(!(pending & (1u<<k)))continue;
+            stoppedSlots[k]=ml->slots[k];
+            ml->slots[k]={};
+        }
+        stoppedBackend=ops;
+        return false;
     }
     // Multi-layer DPU backend flip: never falls back to linear 2-pipe kVig[2] when count > 1 or non-linear/scaled/sub-rect.
     // Keep the worker out only during the register transaction. Never wait
@@ -2577,6 +2650,8 @@ public:
     }
     void free() override {
         stopVsync();
+        mdp=nullptr;
+        OSSafeReleaseNULL(mdpMap);
         if(directPages){IOFreeData(directPages,size_t(directPagesCap?directPagesCap:8192u)*sizeof(uint64_t));directPages=nullptr;directPagesCap=0;}
         if(ml) {
             if(ml->planLock){IOSimpleLockFree(ml->planLock);ml->planLock=nullptr;}
@@ -2588,13 +2663,27 @@ public:
     }
     void stop(IOService *provider) override {
         stopVsync();
-        transferred=false;for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}
-        gpuRequest=nullptr;gpuRetired=false;
         // The timer and cancellation must take ownership of a request on the same work loop.
         auto revoke=[](OSObject *owner,void *,void *,void *,void *)->IOReturn {
             auto *d=static_cast<NativeLegacyDisplay *>(owner);
+            if(d->ml) {
+                const IOInterruptState st=d->mlLock();
+                d->ml->retiring=true;
+                d->mlUnlock(st);
+            }
+            d->transferred=false;
+            for(unsigned i=0;i<8;++i) {
+                d->validated[i]=nullptr;d->validatedAt[i]=0;d->validatedAtMach[i]=0;d->traceRequestIds[i]=0;
+            }
+            d->gpuRequest=nullptr;d->gpuRetired=false;
             d->disarmFenceWatch();
-            d->directToBoot();
+            if(d->fenceTimer)d->fenceTimer->cancelTimeout();
+            if(d->latchTimer)d->latchTimer->cancelTimeout();
+            const auto *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE);
+            const bool board=(&sheng_display_standby_can_scanout!=nullptr);
+            const bool owns=board && d->directOn && d->ml;
+            const bool drained=!owns || d->detachScanout(ops);
+            if(!board)d->directToBoot();
             if(d->latchRequest && d->phase1){Phase1Write update;obsInc(4);}
             d->latchRequest=nullptr;d->pendingSlot=-1;d->pendingE1={};
             d->vsyncPllAnchor=0;d->latchCoarseWake=false;
@@ -2602,17 +2691,8 @@ public:
             for(auto &tk:d->takenSwaps)tk={};
             if(d->ml) {
                 d->resetMultiLayerOnCancel();
-                for(unsigned k=0;k<MultiLayerState::kMaxSlots;++k) {
-                    if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(k,0u);
-                    DirectSlot &s=d->ml->slots[k];
-                    if(s.surface) {
-                        if(s.compMemory){s.compMemory->complete();OSSafeReleaseNULL(s.compMemory);}
-                        else if(s.memory){s.memory->complete();}
-                        OSSafeReleaseNULL(s.memory);
-                        OSSafeReleaseNULL(s.surface);
-                        s={};
-                    }
-                }
+                // Unused slots can belong to the external display.
+                for(unsigned k=0;k<MultiLayerState::kMaxSlots;++k)releaseMapping(k,d->ml->slots[k]);
                 for(unsigned l=0;l<native_dpu::kMaxLayers;++l) {
                     d->ml->shownSlots[l]=-1;
                     d->ml->curLayerState[l]={};
@@ -2620,7 +2700,7 @@ public:
                     d->ml->valLayerState[l]={};
                 }
                 d->ml->curBackground=d->ml->nextBackground=d->ml->valBackground=0u;
-            } else {
+            } else if(!board && d->directOn) {
                 for(unsigned k=0;k<kDirectSlots;++k) {
                     if(&native_dpu_set_scanout_slot)native_dpu_set_scanout_slot(k,0u);
                 }
@@ -2629,15 +2709,19 @@ public:
             d->snapshotPin.cancelPendingWork();
             d->directOn=false;
             if(d->backendActive) {
-                if(const NativeDpuBackendOps *ops=__atomic_load_n(&gDpuBackendOps,__ATOMIC_ACQUIRE)) {
-                    if(ops->stop)ops->stop(ops->context);
-                }
+                if(drained && ops && ops->stop)ops->stop(ops->context);
                 d->backendActive=false;
                 d->hasBackendLayout=false;
             }
-            __atomic_store_n(&gDirectDisplay,nullptr,__ATOMIC_RELEASE);
+            if(__atomic_load_n(&gDirectDisplay,__ATOMIC_ACQUIRE)==d)
+                __atomic_store_n(&gDirectDisplay,nullptr,__ATOMIC_RELEASE);
             d->fenceFor=nullptr;d->fenceTarget=0;d->fenceTarget1=0;d->fenceSince=0;d->fenceCaptured=false;d->fenceSlow=false;d->traceGpuComplete=false;
             d->timedKickDeferred=false;
+            if((owns && drained) || !board)gPanelBlanked=false;
+            if(owns) {
+                if(drained)releaseScanoutClaim();
+                else __atomic_store_n(&scanoutOwner,2u,__ATOMIC_RELEASE);
+            }
             return kIOReturnSuccess;
         };
         if(IOLock *lock=__atomic_load_n(&gSnapshotLock,__ATOMIC_ACQUIRE)) {
@@ -2646,14 +2730,14 @@ public:
                 __atomic_store_n(&gDirectDisplay,nullptr,__ATOMIC_RELEASE);
             IOLockUnlock(lock);
         }
+        if(fenceWakeSource && &native_adreno_register_display_wake)native_adreno_register_display_wake(nullptr,nullptr);
         if(auto *loop=getWorkLoop())loop->runAction(revoke,this);
         else revoke(this,nullptr,nullptr,nullptr,nullptr);
-        if(&native_adreno_register_display_wake)native_adreno_register_display_wake(nullptr,nullptr);
         if(fenceWakeSource){fenceWakeSource->disable();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceWakeSource);OSSafeReleaseNULL(fenceWakeSource);}
         if(fenceTimer){fenceTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceTimer);OSSafeReleaseNULL(fenceTimer);}
         if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
         vsyncPllAnchor=0;latchCoarseWake=false;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
-        directOn=false;gPanelBlanked=false;
+        directOn=false;
         if(logicalPM){PMstop();logicalPM=false;}
         primary=false;IOMobileFramebufferLegacy::stop(provider);OSSafeReleaseNULL(bootMapping);
     }
@@ -2767,7 +2851,9 @@ public:
             if(memory) {native_legacy_ring=memory;native_legacy_ring_cap=cap;}
         }
         if(primary && bootMapping)announcePoweredByFirmware();
-        gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);
+        if(!&sheng_display_standby_can_scanout || __atomic_load_n(&scanoutOwner,__ATOMIC_ACQUIRE)==0u) {
+            gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);
+        }
         unsigned enabled=1;PE_parse_boot_argn("offline-legacy-pm",&enabled,sizeof(enabled));
         if(!enabled)return true;
         unsigned phase=4;PE_parse_boot_argn("offline-legacy-phase",&phase,sizeof(phase));
@@ -2795,6 +2881,7 @@ public:
         IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
         if(status==kIOReturnSuccess) {
             const IOInterruptState st=mlLock();
+            if(ml && ml->retiring){mlUnlock(st);return status;}
             if(ml)ml->pmOff=(ordinal==0);
             const bool notify=ordinal==0 || !gPanelBlanked;
             if(notify)__atomic_store_n(&native_legacy_panel_off,ordinal==0?1u:0u,__ATOMIC_RELEASE);
@@ -3168,6 +3255,7 @@ public:
         return true;
     }
     void kickOnce() {
+        if(ml && ml->retiring)return;
         unsigned enabled=1;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
         stat(1);
         if(enabled!=1 || !logicalPM || !bootMapping || !primary){stat(3);return;}
@@ -3821,6 +3909,7 @@ public:
             // Validation may be followed by rejection, cancellation or a
             // newer visible swap. Only latchTick may close the touch gate.
             const IOInterruptState st=mlLock();
+            if(ml->retiring){mlUnlock(st);return false;}
             const bool black=reason==5 && (plan.background & 0x00ffffffu)==0u;
             const bool wake=!black && !ml->pmOff && (gPanelBlanked || ml->wantedBlack);
             ml->wantedBlack=black?request:nullptr;

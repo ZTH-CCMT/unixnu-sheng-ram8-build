@@ -190,6 +190,7 @@ enum {GpuTraceDisplayLatch};
     req=extract(test,'static OriginalLegacySwapRequest makeMlReq(', 'int main() {')
 
     helpers+='\nstatic void native_adreno_disarm_display_watch(){assert(false);}\n'
+    helpers+='static void IOSleep(unsigned){ assert(false); }\n'
     return helpers, display + req
 
 

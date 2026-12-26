@@ -22,14 +22,17 @@ HARNESS = r"""
 
 enum Failure {
     Ok, NoMemory, NoMapping, NoLoop, NoLatch, NoFence, AddFence, AddLatch,
-    NoBackend, StartFailed, NoLayers, NoPoll, NoPages, NoState, NoLock
+    NoBackend, ClaimDenied, NoStart, AccessDenied, NoWorker, StartFailed,
+    NoLayers, NoPoll, NoPages, NoState, NoLock
 };
 struct Trial {
     bool sheng;
     int layers;
     Failure fault;
     int devices, maps, timers, attached, pages, states, locks;
-    int timerAttempts, addAttempts, starts, stops;
+    int timerAttempts, addAttempts, starts, stops, claimAttempts, releases;
+    int accessAttempts, ticketEnds;
+    bool claimed, ticket;
     size_t pageBytes;
 };
 static Trial t;
@@ -42,6 +45,24 @@ struct BoardHook {
     const BoardHook *operator&() const { return t.sheng ? this : nullptr; }
     bool operator()() const { return true; }
 } sheng_display_standby_can_scanout;
+// A board with no standby worker grants access without issuing a ticket.
+static bool sheng_display_standby_scanout_begin(void **out) {
+    assert(out && !*out && t.sheng && t.claimed && !t.accessAttempts);
+    assert(!t.ticket && !t.starts && !t.pages && t.fault!=NoStart);
+    ++t.accessAttempts;
+    if(t.fault==AccessDenied)return false;
+    if(t.fault!=NoWorker) {
+        t.ticket=true;
+        *out=&t.ticket;
+    }
+    return true;
+}
+static void sheng_display_standby_scanout_end(void *ticket) {
+    assert(ticket==&t.ticket && t.ticket && t.claimed && t.starts==1);
+    assert(!t.ticketEnds && !t.pages && !t.stops);
+    t.ticket=false;
+    ++t.ticketEnds;
+}
 static unsigned native_ufs_dpu_map, native_ufs_dpu_state=0x80000000u;
 static unsigned native_legacy_refresh_hz(){return 120;}
 static bool native_dpu_ubwc_ready(){return true;}
@@ -96,6 +117,7 @@ static IOSimpleLock *IOSimpleLockAlloc(){
 }
 static void IOSimpleLockFree(IOSimpleLock *p){assert(t.locks==1); --t.locks; delete p;}
 static void *IOMallocData(size_t size) {
+    assert(!t.ticket);
     if(t.fault==NoPages)return nullptr;
     ++t.pages; t.pageBytes=size; return std::malloc(size);
 }
@@ -152,8 +174,25 @@ struct NativeLegacyDisplay {
     struct {void reset(){}} scanReturn;
     int snapshotPin=0, takenSwaps[1]={}, takeSeq=0, pendingE1=0;
     void clearStaged(){}
+    static bool claimScanout(const NativeDpuBackendOps *ops) {
+        assert(t.sheng && ops==gDpuBackendOps && !t.claimAttempts);
+        assert(t.maps==1 && t.timers==2 && t.attached==2 && !t.starts && !t.pages);
+        ++t.claimAttempts;
+        // An idle owner can be claimed even if no backend was registered.
+        // The boot fallback must return that claim without calling stop().
+        if(t.fault==ClaimDenied)return false;
+        t.claimed=true;
+        return true;
+    }
+    static void releaseScanoutClaim() {
+        assert(t.claimed && !t.ticket && !t.releases && t.starts==t.stops+(t.fault==StartFailed));
+        t.claimed=false;
+        ++t.releases;
+    }
 
     @METHOD@
+
+    @ACCESS@
 
     void dispose() {
         if(ml){IOSimpleLockFree(ml->planLock); IOFree(ml,sizeof *ml);}
@@ -162,13 +201,21 @@ struct NativeLegacyDisplay {
         work.removeEventSource(fenceTimer);
         OSSafeReleaseNULL(latchTimer); OSSafeReleaseNULL(fenceTimer); OSSafeReleaseNULL(mdpMap);
         if(backendActive)gDpuBackendOps->stop(gDpuBackendOps->context);
+        if(t.claimed)releaseScanoutClaim();
     }
 };
 static bool start(void *, uint32_t w, uint32_t h, uint32_t hz) {
     assert(w==3048 && h==2032 && hz==120);
+    assert(!t.starts && t.claimed==t.sheng);
+    assert(t.accessAttempts==int(t.sheng) && (!t.sheng || t.fault!=AccessDenied));
+    assert(t.ticket==(t.sheng && t.fault!=NoWorker));
     ++t.starts; return t.fault!=StartFailed;
 }
-static void stop(void *) {assert(t.starts==1 && t.stops==0 && t.fault!=StartFailed); ++t.stops;}
+static void stop(void *) {
+    assert(!t.ticket);
+    assert(t.starts==1 && !t.stops && t.fault!=StartFailed && t.claimed==t.sheng);
+    ++t.stops;
+}
 static bool poll(void *, uint64_t *) {std::abort();}
 enum Path { Boot, Legacy, Managed };
 static void check(bool sheng,int layers,Failure fault,Path path,unsigned n=1) {
@@ -181,21 +228,31 @@ static void check(bool sheng,int layers,Failure fault,Path path,unsigned n=1) {
     if(fault==NoLayers)ops.capabilities=0;
     ops.defaultMaxLayers=4;
     ops.internalSlotMask=native_dpu::kDefaultSlotMaskMultiDpSafe;
-    ops.start=start; ops.stop=stop; ops.pollLatched=fault==NoPoll ? nullptr : poll;
+    ops.start=fault==NoStart ? nullptr : start;
+    ops.stop=stop; ops.pollLatched=fault==NoPoll ? nullptr : poll;
     gDpuBackendOps=fault==NoBackend ? nullptr : &ops;
-    gDirectDisplay=nullptr;
+    NativeLegacyDisplay previous{};
+    auto *owner=sheng && fault==ClaimDenied ? &previous : nullptr;
+    gDirectDisplay=owner;
     NativeLegacyDisplay d{};
     d.startDirect();
+    assert(!t.ticket && t.ticketEnds==int(sheng && t.starts && fault!=NoWorker));
+    assert(t.accessAttempts==int(sheng && (t.starts || fault==AccessDenied)));
+    if(sheng && (fault==NoStart || fault==AccessDenied))
+        assert(t.claimAttempts==1 && t.releases==1 && !t.starts && !t.stops && !t.pageBytes);
     assert(t.devices==0 && d.directBoot && d.published==n);
+    assert(t.claimed==(sheng && path==Managed));
+    if(owner)assert(t.claimAttempts==1 && !t.starts && !t.stops && !t.releases);
+    if(sheng && fault==NoBackend)assert(t.claimAttempts==1 && !t.starts && !t.stops);
     if(path==Boot) {
-        assert(!d.directOn && !gDirectDisplay && !d.backendActive && !d.ml);
+        assert(!d.directOn && gDirectDisplay==owner && !d.backendActive && !d.ml);
         assert(!d.disableFlip && !d.directPages && !d.directPagesCap && !d.mdpMap && !d.mdp);
         assert(!d.latchTimer && !d.fenceTimer);
         if(fault==NoState || fault==NoLock || fault==NoPages || fault==StartFailed)assert(t.starts==1);
     } else {
         assert(d.directOn && gDirectDisplay==&d && d.directPages && d.mdpMap && d.mdp);
         assert(t.maps==1 && t.pages==1 && t.attached==2 && t.timers==2);
-        assert(d.backendActive==(fault!=StartFailed && fault!=NoBackend));
+        assert(d.backendActive==(fault!=StartFailed && fault!=NoBackend && fault!=NoStart));
         if(path==Managed) {
             assert(d.ml && d.ml->planLock && d.ml->maxLayers==n && d.backendActive);
             assert(d.directPagesCap==native_dpu::kMaxSlotPages);
@@ -208,7 +265,9 @@ static void check(bool sheng,int layers,Failure fault,Path path,unsigned n=1) {
         d.dispose();
     }
     assert(t.starts==t.stops+(fault==StartFailed));
+    assert(!t.claimed && t.releases==(sheng && t.claimAttempts && fault!=ClaimDenied));
     assert(!t.devices && !t.maps && !t.attached && !t.timers && !t.pages && !t.states && !t.locks);
+    gDirectDisplay=nullptr;
 }
 
 int main() {
@@ -216,16 +275,21 @@ int main() {
     check(true,1,Ok,Managed);
     check(true,0,Ok,Managed);
     check(true,99,Ok,Managed,4);
+    check(true,-1,NoWorker,Managed,4);
     const Failure failures[]={NoMemory,NoMapping,NoLoop,NoLatch,NoFence,AddFence,AddLatch,
-                              NoBackend,StartFailed,NoLayers,NoPoll,NoPages,NoState,NoLock};
+                              NoBackend,ClaimDenied,NoStart,AccessDenied,StartFailed,
+                              NoLayers,NoPoll,NoPages,NoState,NoLock};
     for (int layers : {-1,1}) for(Failure f:failures) check(true,layers,f,Boot);
     check(false,-1,Ok,Managed,4);
+    check(false,-1,ClaimDenied,Managed,4); // the board has no claim protocol
+    check(false,-1,AccessDenied,Managed,4); // no standby access required
     check(false,1,Ok,Legacy);
     check(false,-1,NoBackend,Legacy);
+    check(false,-1,NoStart,Legacy);
     check(false,-1,StartFailed,Legacy);
     check(false,-1,NoLock,Legacy);
     check(false,-1,NoPages,Boot);
-    std::printf("PASS %u direct start cases: managed scanout, boot fallback and legacy boards\n",trials);
+    std::printf("PASS %u direct start cases: scanout claim, standby tickets, boot fallback and legacy boards\n",trials);
 }
 """
 
@@ -241,10 +305,13 @@ def main():
     method = source[begin:end]
     if 'directOn=true;' not in method:
         raise RuntimeError('incomplete startDirect fixture')
+    begin = source.index('    struct ScanoutAccess {')
+    end = source.index('\n    };', begin) + len('\n    };')
+    access = source[begin:end]
     with tempfile.TemporaryDirectory(prefix='sheng-start-') as folder:
         cpp = Path(folder) / 'start.cpp'
         exe = cpp.with_suffix('.exe' if os.name == 'nt' else '')
-        cpp.write_text(HARNESS.replace('@METHOD@', method), encoding='utf8')
+        cpp.write_text(HARNESS.replace('@METHOD@', method).replace('@ACCESS@', access), encoding='utf8')
         subprocess.run(['clang++', '-std=c++17', '-O1', '-Wall', '-Wextra', '-Werror',
                         '-Wno-pointer-bool-conversion', '-Wno-ignored-attributes', '-UNDEBUG',
                         '-I', gop, cpp, '-o', exe], check=True)
