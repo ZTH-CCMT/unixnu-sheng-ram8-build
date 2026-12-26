@@ -52,10 +52,12 @@ void clock_interval_to_deadline(unsigned ms,int,uint64_t *deadline){*deadline=no
 void IOSleep(unsigned ms){CHECK(!locked);now+=ms;}
 bool retimerApplyModeLocked(unsigned,bool,bool){gRetimerPowered=false;return true;}
 void followOrientation(bool);
-void setCoreRole(int);
+unsigned gCoreTransitioning;
+bool setCoreRole(int);
 void vbusOverride(bool value) {powered=value;}
 bool enterHost();
 void hostStats(){}
+void sampleNewDevice(uint32_t){CHECK(!locked);}
 """
 
 
@@ -112,11 +114,12 @@ void followOrientation(bool) {
     CHECK(!locked);
     if(action==4){action=0;wantRole(kRoleNone);}
 }
-void setCoreRole(int role) {
+bool setCoreRole(int role) {
     CHECK(!locked);
     if(action==6){action=0;wantRole(kRoleNone);}
     CHECK(!gDeviceBusOn && !gDeviceResets);
     gCoreRole=role;
+    return true;
 }
 bool enterHost() {
     CHECK(!locked && !powered && !gDeviceResets && !gDeviceStackAllowed);
@@ -251,7 +254,7 @@ def main():
     src=(parser.parse_args().top/'device/drivers/QcomDwc3/QcomDwc3.cpp').read_text(encoding='utf-8')
     body=PREAMBLE+section(src,'static IOLock *gRoleLock;', 'class QcomDwc3Xdci :')
     body+=section(src,'QcomDwc3Xdci *gController;', '// What is known now')
-    for name, end in [('leaveRole','void waitXhciCnrClear('), ('enterRole','void hostStats('),
+    for name, end in [('leaveRole','bool waitXhciCnrClear('), ('enterRole','void hostStats('),
                       ('roleThread','extern "C" void qcom_dwc3_vbus')]:
         start=src.rindex('\n',0,src.index(' '+name+'('))
         body+=src[start:src.index(end,start)]
