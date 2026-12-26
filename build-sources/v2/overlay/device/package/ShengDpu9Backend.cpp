@@ -515,6 +515,7 @@ struct Dpu9State {
     bool blankPending = false;
     bool haveFrameCounter = false;
     uint32_t blankStart = 0u;
+    bool bootPipeStateSaved = false;
     bool srcSplit = false;
     bool lmBlendInited = false;
     bool hasAppliedBg = false;
@@ -532,10 +533,10 @@ struct Dpu9State {
     uint32_t usedPipeMask = 0u;
     uint32_t usedMrMask = 0u;
     uint32_t initedPipeMask = 0u;
+    // Software stop does not clear SSPP registers. Preserve all three
+    // dirty masks until the corresponding pipe is reset or reprogrammed.
     uint32_t ubwcPipeMask = 0u;
     uint32_t cscPipeMask = 0u;
-    // Tracks FP16 conversion writes still requiring a reset. Software stop
-    // doesn't clear SSPP registers. Consume these bits on the next full program.
     uint32_t cpPipeMask = 0u;
     bool ubwcReady = false;
     uint32_t ubwcDecVer = 0u;
@@ -1118,8 +1119,6 @@ static bool dpu9Start(void *ctx, uint32_t width, uint32_t height, uint32_t hz) {
                 1u, 1u, sm8550_dpu9::kUbwcMinAccLength};
     st->ubwcErrors.reset();
     st->ubwcReady = false;
-    st->ubwcPipeMask = 0u;
-    st->cscPipeMask = 0u;
     st->usedPipeMask = 0x3u;   // UEFI boot scans on VIG0 + VIG1
     st->usedMrMask = 0u;
     st->initedPipeMask = 0x3u; // VIG0 + VIG1 are pre-initialized by UEFI
@@ -1163,29 +1162,38 @@ static bool dpu9Start(void *ctx, uint32_t width, uint32_t height, uint32_t hz) {
         }
     }
 
-    // Detect live UEFI DPU_MIXER_SOURCESPLIT (VIG1_OUT_XY.x == sliceWidth or LM1_OP_MODE BIT 31).
-    const uint32_t vig0 = sm8550_dpu9::vigBase(0u);
-    const uint32_t vig1 = sm8550_dpu9::vigBase(1u);
-    const uint32_t vig1OutXy = st->io.rdMdp(st->io.cookie, vig1 + sm8550_dpu9::kSsppOutXy) & 0xffffu;
-    const uint32_t lm1Op = st->io.rdMdp(st->io.cookie, sm8550_dpu9::lmBase(1u) + sm8550_dpu9::kLmOpMode);
-    st->srcSplit = (st->topo.mixers >= 2u) &&
-                   (vig1OutXy == st->topo.sliceWidth() || (lm1Op & (1u << 31)) != 0u);
+    // A software restart sees our last layer's X, scaler and fetch state.
+    // Only the first start sees the fixed panel's firmware handoff.
+    if (!st->bootPipeStateSaved) {
+        // Firmware may leave FP16 conversion enabled on VIG0/1. Reset it
+        // on first program or removal, without disturbing the live frame.
+        st->cpPipeMask |= st->initedPipeMask;
 
-    // VIG0 may still describe the last RGhA, l10r or compressed scanout after
-    // a confirmed blank. Keep the board's linear BGRA format and channel order.
-    // Only the QoS/LUT/CDP/CLK snapshot below is reusable across formats.
-    st->vig0Qos.fetchCfg   = st->io.rdMdp(st->io.cookie, vig0 + sm8550_dpu9::kSsppFetchConfig);
-    st->vig0Qos.dangerLut  = st->io.rdMdp(st->io.cookie, vig0 + kSsppDangerLut);
-    st->vig0Qos.safeLut    = st->io.rdMdp(st->io.cookie, vig0 + kSsppSafeLut);
-    st->vig0Qos.qosCtrl    = st->io.rdMdp(st->io.cookie, vig0 + kSsppQosCtrl);
-    st->vig0Qos.creq0      = st->io.rdMdp(st->io.cookie, vig0 + kSsppCreqLut0);
-    st->vig0Qos.creq1      = st->io.rdMdp(st->io.cookie, vig0 + kSsppCreqLut1);
-    st->vig0Qos.cdpCntl    = st->io.rdMdp(st->io.cookie, vig0 + sm8550_dpu9::kSsppCdpCntl);
-    st->vig0Qos.clkCtrl    = st->io.rdMdp(st->io.cookie, vig0 + kSsppClkCtrl);
-    st->vig0Qos.opModeBase = st->io.rdMdp(st->io.cookie, vig0 + sm8550_dpu9::kSsppSrcOpMode) &
-                             ~(kMdpOpBwcEn | kMdpOpPeOverride);
-    for (unsigned v = 0; v < sm8550_dpu9::kVigCount; ++v) {
-        st->qseedOpSaved[v] = st->io.rdMdp(st->io.cookie, sm8550_dpu9::vigBase(v) + sm8550_dpu9::kSsppQseed4OpMode);
+        // Detect live UEFI DPU_MIXER_SOURCESPLIT (VIG1_OUT_XY.x == sliceWidth or LM1_OP_MODE BIT 31).
+        const uint32_t vig0 = sm8550_dpu9::vigBase(0u);
+        const uint32_t vig1 = sm8550_dpu9::vigBase(1u);
+        const uint32_t vig1OutXy = st->io.rdMdp(st->io.cookie, vig1 + sm8550_dpu9::kSsppOutXy) & 0xffffu;
+        const uint32_t lm1Op = st->io.rdMdp(st->io.cookie, sm8550_dpu9::lmBase(1u) + sm8550_dpu9::kLmOpMode);
+        st->srcSplit = (st->topo.mixers >= 2u) &&
+                       (vig1OutXy == st->topo.sliceWidth() || (lm1Op & (1u << 31)) != 0u);
+
+        // VIG0 may still describe the last RGhA, l10r or compressed scanout after
+        // a confirmed blank. Keep the board's linear BGRA format and channel order.
+        // Only the QoS/LUT/CDP/CLK snapshot below is reusable across formats.
+        st->vig0Qos.fetchCfg   = st->io.rdMdp(st->io.cookie, vig0 + sm8550_dpu9::kSsppFetchConfig);
+        st->vig0Qos.dangerLut  = st->io.rdMdp(st->io.cookie, vig0 + kSsppDangerLut);
+        st->vig0Qos.safeLut    = st->io.rdMdp(st->io.cookie, vig0 + kSsppSafeLut);
+        st->vig0Qos.qosCtrl    = st->io.rdMdp(st->io.cookie, vig0 + kSsppQosCtrl);
+        st->vig0Qos.creq0      = st->io.rdMdp(st->io.cookie, vig0 + kSsppCreqLut0);
+        st->vig0Qos.creq1      = st->io.rdMdp(st->io.cookie, vig0 + kSsppCreqLut1);
+        st->vig0Qos.cdpCntl    = st->io.rdMdp(st->io.cookie, vig0 + sm8550_dpu9::kSsppCdpCntl);
+        st->vig0Qos.clkCtrl    = st->io.rdMdp(st->io.cookie, vig0 + kSsppClkCtrl);
+        st->vig0Qos.opModeBase = st->io.rdMdp(st->io.cookie, vig0 + sm8550_dpu9::kSsppSrcOpMode) &
+                                 ~(kMdpOpBwcEn | kMdpOpPeOverride);
+        for (unsigned v = 0; v < sm8550_dpu9::kVigCount; ++v) {
+            st->qseedOpSaved[v] = st->io.rdMdp(st->io.cookie, sm8550_dpu9::vigBase(v) + sm8550_dpu9::kSsppQseed4OpMode);
+        }
+        st->bootPipeStateSaved = true;
     }
 
     st->refreshHz = (hz == 60u || hz == 90u || hz == 120u || hz == 144u) ? hz : kShengDefaultHz;
@@ -1213,8 +1221,6 @@ static void dpu9Stop(void *ctx) {
     st->ubwcReady = false;
     st->lmBlendInited = false;
     st->hasAppliedBg = false;
-    st->ubwcPipeMask = 0u;
-    st->cscPipeMask = 0u;
     st->usedPipeMask = 0u;
     st->usedMrMask = 0u;
     st->initedPipeMask = 0u;
@@ -1254,37 +1260,44 @@ static bool dpu9PresentWithBackground(void *ctx, const native_dpu::LayerDesc *la
                                       uint32_t layerCount, uint32_t backgroundArgb,
                                       bool fastFlip, uint64_t *outLatchHint) {
     auto *st = static_cast<Dpu9State *>(ctx);
-    if (!st) return false;
+    if (!st || layerCount > native_dpu::kMaxLayers || (layerCount && !layers)) return false;
     hwLock();
     if (!st->started) { hwUnlock(); return false; }
 
     const native_dpu::FetchLayout fl = native_dpu::FetchLayout::fromLayers(layers, layerCount, backgroundArgb);
     const bool dpActive = dpUsesDma45();
-    const bool reusePlan = fastFlip && st->hasLayout && !st->blanked &&
-                           fl.matches(st->lastLayout) &&
-                           !(st->lastPlan.usesDma45 && dpActive);
-
-    sm8550_dpu9::rm::Plan plan{};
-    if (reusePlan) {
-        plan = st->lastPlan;
-    } else {
-        if (!validateAndPlan(*st, layers, layerCount, plan)) {
-            hwUnlock();
-            return false;
-        }
-    }
+    bool reusePlan = fastFlip && st->hasLayout && !st->blanked &&
+                     fl.matches(st->lastLayout) &&
+                     !(st->lastPlan.usesDma45 && dpActive);
 
     // Collect active surface keys for armed scanout-busy tracking.
     native_dpu::SurfaceKey keys[native_dpu::kMaxLayers]{};
     uint32_t keyCount = 0u;
     bool anyUbwc = false;
-    for (unsigned l = 0; l < layerCount && l < native_dpu::kMaxLayers; ++l) {
-        if (!layers || !layers[l].active) continue;
-        if (layers[l].ubwc.active) anyUbwc = true;
-        if (layers[l].surface.first || layers[l].surface.anchorPa) {
-            keys[keyCount++] = layers[l].surface;
+    for (unsigned l = 0; l < layerCount; ++l) {
+        const auto &layer = layers[l];
+        if (!layer.active) continue;
+        if (layer.ubwc.active) {
+            anyUbwc = true;
+            // FetchLayout compares pitches only. Revalidate changed UBWC
+            // bounds before arming or writing any address to hardware.
+            const auto &old = st->lastLayout.ubwc[l];
+            if (layer.ubwc.pixelOffset != old.pixelOffset ||
+                layer.ubwc.totalBytes != old.totalBytes) reusePlan = false;
+        }
+        if (layer.surface.first || layer.surface.anchorPa) {
+            keys[keyCount++] = layer.surface;
         }
     }
+
+    sm8550_dpu9::rm::Plan plan{};
+    if (reusePlan) {
+        plan = st->lastPlan;
+    } else if (!validateAndPlan(*st, layers, layerCount, plan)) {
+        hwUnlock();
+        return false;
+    }
+
     // An empty black commit removes fetch pipes, but hardware may still
     // read the old addresses until this FLUSH is consumed. Preserve both
     // shown and armed keys (including an unpolled cursor) until then.

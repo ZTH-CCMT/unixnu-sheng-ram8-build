@@ -735,6 +735,108 @@ int main() {
         ops->stop(ops->context);
     }
     if (!errors) std::puts("PASS FP16 to BGRA restart with and without a drained black frame");
+
+    // A second handoff with only VIG1.X indicating source split. The right
+    // layer changes X and a drained border fill does not restore it.
+    MockRegs bank;
+    bank.mdss[kMdssUbwcDecHwVer] = 0x40030001u;
+    bank.mdp[v0 + sm8550_dpu9::kSsppFetchConfig] = 0x87u;
+    bank.mdp[v1 + sm8550_dpu9::kSsppOutXy] = 1524u;
+    bank.mdp[v0 + 0x200u] = bank.mdp[v1 + 0x200u] = 0x10u;
+    bank.mdp[0x35000] = 1u;
+    bank.mdp[0x350a8] = 3u;
+    bank.mdp[0x3526c] = 1u;
+    bank.mdp[0x350ac] = 42u;
+    Dpu9State state{};
+    state.io = gDpu9.io;
+    state.io.cookie = &bank;
+    const auto complete = [&]() {
+        bank.mdp[flush] = 0u;
+        ++bank.mdp[0x350ac];
+        assert(ops->pollLatched(&state, nullptr));
+    };
+    const auto show = [&](const native_dpu::LayerDesc &layer) {
+        assert(ops->canScanout(&state, &layer, 1u));
+        assert(ops->present(&state, &layer, 1u, true, nullptr));
+        complete();
+    };
+    const auto restart = [&](bool drain) {
+        if (drain) {
+            assert(ops->blank(&state, true));
+            complete();
+        }
+        ops->stop(&state);
+        assert(ops->start(&state, 3048, 2032, 120));
+    };
+    assert(ops->start(&state, 3048, 2032, 120));
+    assert(state.srcSplit);
+    // The firmware's live frame must not change until the first commit.
+    assert(bank.mdp[v0 + 0x200u] == 0x10u && bank.mdp[v1 + 0x200u] == 0x10u);
+    show(layers[0]);
+    check(!bank.mdp[v0 + 0x200u] && !bank.mdp[v1 + 0x200u],
+          "first BGRA commit clears inherited FP16 conversion on both VIGs");
+    for (unsigned pipe = 2u; pipe < sm8550_dpu9::kPipeCount; ++pipe)
+        check(!bank.mdp.count(sm8550_dpu9::ssppBase(pipe) + 0x200u),
+              "no FP16 register access outside firmware handoff");
+
+    auto right = layers[0];
+    right.geom = {0, 0, 400, 200, 1800, 500, 400, 200};
+    show(right);
+    assert((bank.mdp[v1 + sm8550_dpu9::kSsppOutXy] & 0xffffu) == 1800u);
+    restart(true);
+    check(!state.cpPipeMask, "do not reseed FP16 on software restart");
+    show(layers[0]);
+    check(state.srcSplit && (bank.mdp[v1 + sm8550_dpu9::kSsppOutXy] & 0xffffu) == 1524u,
+          "partial layer must not change the panel split on restart");
+
+    auto scaled = layers[0];
+    scaled.geom = {0, 0, 1524, 1016, 0, 0, 3048, 2032};
+    for (bool drain : {true, false}) {
+        show(scaled);
+        assert(bank.mdp[v0 + sm8550_dpu9::kSsppQseed4OpMode] & 1u);
+        restart(drain);
+        show(layers[0]);
+        check(!(bank.mdp[v0 + sm8550_dpu9::kSsppQseed4OpMode] & 1u), "restart disables scaling");
+        show(ubwcLayer);
+        assert(bank.mdp[v0 + sm8550_dpu9::kSsppUbwcStaticCtrl] != 0u);
+        restart(drain);
+        show(layers[0]);
+        check(!bank.mdp[v0 + sm8550_dpu9::kSsppUbwcStaticCtrl] &&
+              bank.mdp[v0 + sm8550_dpu9::kSsppFetchConfig] == 0x87u, "restart restores linear fetch");
+        show(vid);
+        assert(bank.mdp[v0 + sm8550_dpu9::kSsppCsc10Offset] == 3u);
+        restart(drain);
+        show(layers[0]);
+        check(!bank.mdp[v0 + sm8550_dpu9::kSsppCsc10Offset], "restart disables video CSC");
+    }
+
+    // A valid address-only flip should stay fast. Malformed metadata must
+    // not bypass validation or queue a flush, even with identical pitches.
+    show(ubwcLayer);
+    auto moved = ubwcLayer;
+    moved.iova += 0x02000000u;
+    const auto fastBefore = state.fastFlips;
+    show(moved);
+    assert(state.fastFlips == fastBefore + 1u);
+    const auto reject = [&](const native_dpu::LayerDesc *bad, unsigned count, const char *name) {
+        assert(!ops->canScanout(&state, bad, count));
+        const auto before = state.presents;
+        check(!ops->present(&state, bad, count, true, nullptr) && state.presents == before &&
+              bank.mdp[flush] == 0u, name);
+        if (state.presents != before) complete();
+    };
+    auto invalid = ubwcLayer;
+    invalid.ubwc.totalBytes = 4096u;
+    reject(&invalid, 1u, "reject short UBWC buffer on fast flip");
+    invalid = ubwcLayer;
+    invalid.ubwc.pixelOffset = 4096u;
+    reject(&invalid, 1u, "reject short UBWC flag plane on fast flip");
+    show(layers[0]);
+    native_dpu::LayerDesc extra[native_dpu::kMaxLayers + 1u] = {layers[0]};
+    extra[native_dpu::kMaxLayers] = layers[1];
+    reject(extra, native_dpu::kMaxLayers + 1u, "reject extra layer instead of truncating");
+    ops->stop(&state);
+    if (!errors) std::puts("PASS firmware FP16 reset, source split, scaler, UBWC and CSC restart, fast flip bounds");
     if (errors) return 1;
 
     std::printf("PASS: ShengDpu9Backend v2 host test (2-LM src_split, 4-layer default, DP-safe 0x0f0f slots, LM0+1 blend, VIG0 QoS, SmartDMA REC1, CTL_LAYER_EXT4, DMA4/5 release, split QSEED4+CSC10, UBWC data+meta, 3-stage busy)\n");
