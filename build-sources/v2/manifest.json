@@ -227,6 +227,12 @@
       "path": "package/AppleARMBacklight.cpp",
       "sha256": "e58e83a94ca51570c1d383185c563d869783848324eaf6f1996e2367845b1054",
       "before_sha256": "3855948bd198e9dad3fe844dd1a7f54a4c5e0dfe0b9a1e5a072d47614fce656a"
+    },
+    "UniXNU/drivers/NativeIOA2Audio/src/NativeIOA2Audio.cpp": {
+      "repository": "UniXNU/drivers/NativeIOA2Audio",
+      "path": "src/NativeIOA2Audio.cpp",
+      "sha256": "a30483a2f2ee9789eea7cebb7cb3f9ddae72623ba9e76fa102e25eef5f1c26d5",
+      "before_sha256": "5373917801c50e31d6c735b7b0e4f4807cb2cf879a7128232bea73d05384cfdc"
     }
   }
 }

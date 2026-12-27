@@ -40,7 +40,8 @@ def run_checks(top):
                        check=True, timeout=120)
         subprocess.run([sys.executable, '-B', CI / 'test_sheng_display_frontend.py', top],
                        check=True, timeout=120)
-        for script in ('test_sheng_buttons.py', 'test_sheng_touch_binding.py', 'test_sheng_scanout_mode.py',
+        for script in ('test_sheng_mic_source.py', 'test_sheng_buttons.py',
+                       'test_sheng_touch_binding.py', 'test_sheng_scanout_mode.py',
                        'test_sheng_usb_restore.py', 'test_sheng_usb_role.py', 'test_sheng_usb_core.py',
                        'test_sheng_usb_irq.py', 'test_sheng_ubwc_lifetime.py', 'test_sheng_standby.py',
                        'test_sheng_display_blank.py', 'test_sheng_display_scaled.py', 'test_sheng_direct_start.py',
