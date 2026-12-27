@@ -233,6 +233,12 @@
       "path": "src/NativeIOA2Audio.cpp",
       "sha256": "a30483a2f2ee9789eea7cebb7cb3f9ddae72623ba9e76fa102e25eef5f1c26d5",
       "before_sha256": "5373917801c50e31d6c735b7b0e4f4807cb2cf879a7128232bea73d05384cfdc"
+    },
+    "UniXNU/drivers/Adreno740/NativeAdrenoMemory.cpp": {
+      "repository": "UniXNU/drivers/Adreno740",
+      "path": "NativeAdrenoMemory.cpp",
+      "sha256": "88177d514cef3885c72a725fd15fcc576ff6e68f0d11438f27eeb5f6aa827e35",
+      "before_sha256": "12faa5a22331f716fa7a3a045c1fc604dfb64fd90e0ce8f72b1b504266c30d35"
     }
   }
 }
