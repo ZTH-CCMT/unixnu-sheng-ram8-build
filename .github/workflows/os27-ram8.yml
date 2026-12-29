@@ -103,27 +103,55 @@ jobs:
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
-      - name: tools
+      - name: Check the preinstalled Intel host tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
-          BISON_PREFIX=$(brew --prefix bison)
-          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
-          {
-            echo "$HOME/.cargo/bin"
-            echo "$BISON_PREFIX/bin"
-          } >> "$GITHUB_PATH"
+          set -eu
+          LLVM_PREFIX="$(brew --prefix llvm@20)"
+          test -x "$LLVM_PREFIX/bin/clang"
+          "$LLVM_PREFIX/bin/clang" --version
+          export PATH="$HOME/.cargo/bin:$PATH"
+          for tool in cmake ninja pkg-config openssl rustup zstd; do command -v "$tool"; done
+          rustup toolchain install 1.88.0 --profile minimal
+          RUST_HOST="$(rustc +1.88.0 --version --verbose | awk '/^host:/ {print $2}')"
+          LINKER="$(rustc +1.88.0 --print sysroot)/lib/rustlib/$RUST_HOST/bin/rust-lld"
+          test -x "$LINKER"
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
           mkdir -p "$TOOLCHAIN_DIR"
-          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          for tool in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            test -x "$LLVM_PREFIX/bin/$tool"
+            ln -sf "$LLVM_PREFIX/bin/$tool" "$TOOLCHAIN_DIR/$tool"
           done
-          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          ln -sf "$LINKER" "$TOOLCHAIN_DIR/lld-link"
+          "$TOOLCHAIN_DIR/lld-link" --version
+          PYTHONPATH="$PWD/UniXNU/scripts" python3 -c "from unixnu.util import validate_clang_bin; print(validate_clang_bin('uefi-toolchain'))"
+          printf 'void efi_main(void) {}\n' > "$RUNNER_TEMP/arm.c"
+          "$TOOLCHAIN_DIR/clang" --target=aarch64-pc-windows-msvc -c "$RUNNER_TEMP/arm.c" -o "$RUNNER_TEMP/arm.obj"
+          "$TOOLCHAIN_DIR/lld-link" /entry:efi_main /subsystem:efi_application /machine:arm64 /nodefaultlib "/out:$RUNNER_TEMP/arm.efi" "$RUNNER_TEMP/arm.obj"
+          file "$RUNNER_TEMP/arm.efi"
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
-
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install device tree, FAT and firmware utilities
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          set -eu
+          brew install dtc mtools bison blacktop/tap/ipsw unifdef
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - name: Prepare shader build tools
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          set -eu
+          if ! command -v glslangValidator >/dev/null; then brew install glslang; fi
+          glslangValidator --version
+      - name: Select the pinned Rust channel and preflight
+        run: |
+          set -eu
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
           RUST_CHANNEL="stable"
           if [ -f "NativeMetal/rust-toolchain.toml" ]; then
             PARSED=$(python3 - <<'PY'
@@ -135,8 +163,6 @@ jobs:
             )
             [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
           fi
-          export PATH="$(brew --prefix rustup)/bin:$PATH"
-          echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
 
