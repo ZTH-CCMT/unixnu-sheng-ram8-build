@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: upstream-macos27-${{ github.ref }}
+  group: upstream-macos27-${{ github.ref }}-shader-binary
   cancel-in-progress: false
 
 jobs:
@@ -140,14 +140,16 @@ jobs:
           set -eu
           brew install dtc mtools bison blacktop/tap/ipsw unifdef
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-      - name: Prepare shader build tools
-        env:
-          HOMEBREW_NO_INSTALL_UPGRADE: "1"
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+      - name: Use the Khronos macOS universal shader tools
         run: |
           set -eu
-          if ! command -v glslangValidator >/dev/null; then brew install glslang; fi
-          glslangValidator --version
+          dir="$RUNNER_TEMP/khronos"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 'https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz' -o "$dir/glslang.tgz"
+          echo "acda3719606175cb4617ef6b510ddf5048d46b9106c7c4482c377b176cb43972  $dir/glslang.tgz" | shasum -a 256 -c -
+          tar -xzf "$dir/glslang.tgz" -C "$dir" bin/glslang bin/glslangValidator
+          "$dir/bin/glslangValidator" --version
+          echo "$dir/bin" >> "$GITHUB_PATH"
       - name: Select the pinned Rust channel and preflight
         run: |
           set -eu
