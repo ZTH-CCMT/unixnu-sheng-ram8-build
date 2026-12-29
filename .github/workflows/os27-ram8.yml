@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 300
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -155,8 +155,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fLsS --retry 3 https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-darwin-arm64.tar.gz -o age.tgz
-          echo '4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876  age.tgz' | shasum -a 256 -c -
+          curl -fLsS --retry 3 https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-darwin-amd64.tar.gz -o age.tgz
+          echo '1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade  age.tgz' | shasum -a 256 -c -
           tar -xzf age.tgz
           ./age/age --version
           echo 'age1pq1j9szvpg6essh2z42y5pawzjj4wfghxdugkwu5qc35zzspj3pcp5eq7su9gwpxnpak423ypu26ky2scpmexeyxq0zhytvdnqvtrzczrz9r00qpnx2a22pxk9qhzv3lc7crvna5kap7d9pgpz4dnp9nmx62atkp9t0ff2uhu2rcvt3mgtcn7x7fg0rx3dlsedrv6r36y9ytzw5zm5adw5c87s5vvapyphvsa0dspyvtxf48efrse63z0c936fp98lukpgcqxegrymk6f554p3k938ck6nkl09qmskvxlnjqsajwvw88y9864zquk26ausqte3y5gvtxkv5efdr7n3fh3xh4e2fws635xq0l9g2f4dh6yd6nruwyq00mw4v4p79gumhmd09casvrf6ngk9h7v5xdysk46qjqrtyh908tykc0gmsghmjdljfvn3esr94zsszndu6sjevjrvrheyh2et5p2nlfpslhyty4p0en9ly90exn32yg24zk6ncxpvpjsne0z98k4v0mqeetm3kqsa6ypjuh0gpmy8f9ycutdz4gcfzqgtlvzd8u5rft7z2qf2el56spd7f8qqxj9hxm76yrtqt807s9336s4fjyx0gxz9adtfurktjv3nyvuxvwe0nzy3rqsaupnp585n45almljlq4qqq3rtxm5wh9w9srr4szehq6adh2kmsm3xr05e9vv4rnsdxdgcp7sun9zetz3jvqp5y63s5gpvd9fjppxkjw8ay9nruxq04qas5ldup9tum85guw2ku4jgkdywpkr9xeaphkhrh28l00qu3zwvaa43crsrteh9myfkkyer2hqwf62dhfclgf5axr2yaj7slc79atpshwavhk782wl844x869s6l9k2qq8v8s64n9gxvke7sk8rrutaul4km3q9z3t8xq8qmffuu3fa6tv2trch7vq7p4sjz9waz3eszqpjs2wvl52fak3pgjg24zvyy4rxp85kkfn7wz6p5kdrztrc67lpc5qts0jcg4typmsjeq5yffm2t28v2g8pntd3lhargj9sg00axr2max6v7ze9hayn3vqnp85294gs8vugzzkuuaf2acg6kvals92vw5pl8hw0pjnpluqv9ae2h9zqy57y8e2p6u2fcc46vv0xp59axqw5zn9htjxtnltqezagvtws73v0mpxnr2j2h8nwtnyfvjdteqsyluwpsluszy07qke0hy5fyyqtj2d6tpx2ktdp662hnfxccy4afg55pzjg80j4zpuej9mk9fyrjrqavfp2mqk7v34us256ng24qlsfnyua5d53428j8keuk24c9kwvucsv3r4nzefvrye8rx4sprjh6excnchy97j0ks2gmh2xhwyp92spa562hk59xqttxklnjlv4t5umy0nc6p89cdjg9j42ap32v8km7easvzl9qc6ttezecy6ahtkt5azar3hujz94kxmy0k59naudc5w6rdy8fv7m0jy9vvzqdzxzn5xc4rgamyqez8yfy33vzv7t3uq9kgxunn06jydddadrgw2q2rejgyrhzeh67zfx3cg8hgsnmkfdtwclzj2tqhg536ze36aasrhtf8tnnjcfec86ucue7gevhule6mftvtadxnvtd9pv76jtlma6tqj9hr4emw22dqut4737wc964ulnncqj5xd7eqj8a0v6x02cm6mekgdedvyp42p0e6v30kzp3ua5pjjudk3nd7pdhg7prz9q8wpdjve8n4f0c54ttmfj8j2az5hstcqunwuuf8rp32v3uk9g2yvg8wpc3crygx3e48a9swlt4m4nrh78sw0yg57vtq75ps9nnztytljw80t3xzc66zgnmck3lhtg62d6drnfrtjwg6r5ds0ctyvvyvf09fcrl5sert3av008vgedt8mevhnx7uztc7e8qyyx92xz3' > recipient.txt
