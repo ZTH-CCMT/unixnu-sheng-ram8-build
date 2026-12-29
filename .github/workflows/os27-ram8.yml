@@ -1,0 +1,214 @@
+name: sheng iPadOS 27 upstream
+run-name: "UniXNU sheng 24A446 | upstream with unixnu partition"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-ipados27-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 300
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      WORK_DIR: UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sheng
+          ref: 989cd27e39b52b74dad43d1f2b20541111d936ca
+          path: device
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 8d507acef18c003e276199af3a72edecf27fa881
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: 46e522aa14d1ee44737b507b442fb0204e431352
+          path: NativeMetal
+          submodules: false
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
+          path: uefi-sheng
+          submodules: false
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sm8550-common
+          ref: e595ea04228e89752c1081a75bdcdbc513c473d9
+          path: UniXNU-sm8550-common
+          submodules: false
+          persist-credentials: false
+      - name: Retrieve only the existing public installation seed
+        uses: actions/checkout@v4
+        with:
+          path: public-seed
+          ref: c0753eb90f63fd7994e8d8fbd1a763452d189131
+          sparse-checkout: /data/data.dbr
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Select the dedicated unixnu partition
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import subprocess, tomllib
+          from pathlib import Path
+          def git(path, *args):
+              return subprocess.check_output(['git', '-C', path, *args], text=True).strip()
+          pins = tomllib.loads(Path('device/configs/companion-pins.toml').read_text())['companion']
+          for item in pins.values():
+              path = item['repository'].split('/')[-1]
+              if git(path, 'rev-parse', 'HEAD') != item['commit']:
+                  raise SystemExit('Mismatched upstream companion ' + path)
+          soc, = tomllib.loads(Path('device/feeds.toml').read_text())['source']
+          if git('UniXNU-sm8550-common', 'rev-parse', 'HEAD') != soc['commit']:
+              raise SystemExit('Unexpected SOC checkout')
+          if git('public-seed', 'hash-object', 'data/data.dbr') != '8b975084c0081510dbe84fc6ded4de71021258db':
+              raise SystemExit('Expected the existing public seed')
+          ufs = Path('device/drivers/ShengUfs')
+          if git(ufs, 'rev-parse', 'HEAD') != 'd9cdb02ce0f9a601224612cbbc791dc71c101801':
+              raise SystemExit('Unexpected UFS driver revision')
+          f = ufs / 'RootLayout.h'
+          raw = f.read_bytes()
+          old = b'static const char wanted[] = "userdata";'
+          new = b'static const char wanted[] = "unixnu";'
+          if raw.count(old) != 1 or git(ufs,'status','--porcelain'):
+              raise SystemExit('Unexpected input for partition selection')
+          f.write_bytes(raw.replace(old, new))
+          if git(ufs,'diff','--numstat') != '1\t1\tRootLayout.h':
+              raise SystemExit('Expected exactly one changed line')
+          print(git(ufs, 'diff', '-U0'))
+          PY
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: tools
+        run: |
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          export PATH="$(brew --prefix rustup)/bin:$PATH"
+          echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+          # Fail fast, naming the tool, before building.
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw unifdef zstd; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
+      - name: Build with the upstream sheng package script
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: "00000001"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          scripts/package.sh --os 27 --page-size 16k --ram 16gb --gpu-backend native \
+            --unixnu "$GITHUB_WORKSPACE/UniXNU" --uefi "$GITHUB_WORKSPACE/uefi-sheng" \
+            --local-module "soc:sm8550=$GITHUB_WORKSPACE/UniXNU-sm8550-common" \
+            --data-ramdisk "$GITHUB_WORKSPACE/public-seed/data/data.dbr"
+
+      - name: Collect generic outputs for local packaging
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import json, os, shutil, subprocess, tomllib
+          from pathlib import Path
+          target = Path('generic')
+          target.mkdir()
+          work = Path(os.environ['WORK_DIR'])
+          board = tomllib.loads(Path('device/board.toml').read_text())
+          fw = Path('uefi-sheng') / board['firmware']['fd'].format(target='DEBUG')
+          files = {
+              'generic-boot.img': work / 'boot/boot.img',
+              'payload.img': work / 'payload/payload.img',
+              'author-boot-report.json': work / 'boot/boot.json',
+              'author-payload-report.json': work / 'payload/payload.json',
+              'author-package.manifest.json': work / 'package.manifest.json',
+              'root-policies.bin': work / 'tree/build/sheng-source-storage/root-policies.bin',
+              'SILICIUM_UEFI.fd': fw,
+              'board.toml': Path('device/board.toml'),
+          }
+          for name, path in files.items():
+              shutil.copyfile(path, target / name)
+          def git(path, *args):
+              return subprocess.check_output(['git','-C',path,*args],text=True).strip()
+          repos = ['device','UniXNU','NativeMetal','uefi-sheng','UniXNU-sm8550-common','device/drivers/ShengUfs']
+          info = dict(run_id=os.environ['GITHUB_RUN_ID'], attempt=os.environ['GITHUB_RUN_ATTEMPT'],
+                      workflow_commit=os.environ['GITHUB_SHA'], partition='unixnu',
+                      sources={repo:git(repo,'rev-parse','HEAD') for repo in repos},
+                      changed_lines=git(repos[-1], 'diff', '-U0', '--', 'RootLayout.h'),
+                      generic=True)
+          (target/'handoff.json').write_text(json.dumps(info, indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-ipados27-upstream-unixnu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: generic/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 1
