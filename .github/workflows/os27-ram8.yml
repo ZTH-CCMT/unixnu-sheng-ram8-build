@@ -1,0 +1,222 @@
+name: sheng macOS 27.3 upstream
+run-name: "UniXNU sheng macOS 27.3 26C5035r | unixnu partition"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-macos27-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 300
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      WORK_DIR: UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sheng
+          ref: 989cd27e39b52b74dad43d1f2b20541111d936ca
+          path: device
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 8d507acef18c003e276199af3a72edecf27fa881
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: 46e522aa14d1ee44737b507b442fb0204e431352
+          path: NativeMetal
+          submodules: false
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
+          path: uefi-sheng
+          submodules: false
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sm8550-common
+          ref: e595ea04228e89752c1081a75bdcdbc513c473d9
+          path: UniXNU-sm8550-common
+          submodules: false
+          persist-credentials: false
+      - name: Select the dedicated unixnu partition
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import subprocess, tomllib
+          from pathlib import Path
+          def git(path, *args):
+              return subprocess.check_output(['git', '-C', path, *args], text=True).strip()
+          pins = tomllib.loads(Path('device/configs/companion-pins.toml').read_text())['companion']
+          for item in pins.values():
+              path = item['repository'].split('/')[-1]
+              if git(path, 'rev-parse', 'HEAD') != item['commit']:
+                  raise SystemExit('Mismatched upstream companion ' + path)
+          soc, = tomllib.loads(Path('device/feeds.toml').read_text())['source']
+          if git('UniXNU-sm8550-common', 'rev-parse', 'HEAD') != soc['commit']:
+              raise SystemExit('Unexpected SOC checkout')
+          ufs = Path('device/drivers/ShengUfs')
+          if git(ufs, 'rev-parse', 'HEAD') != 'd9cdb02ce0f9a601224612cbbc791dc71c101801':
+              raise SystemExit('Unexpected UFS driver revision')
+          f = ufs / 'RootLayout.h'
+          raw = f.read_bytes()
+          old = b'static const char wanted[] = "userdata";'
+          new = b'static const char wanted[] = "unixnu";'
+          if raw.count(old) != 1 or git(ufs,'status','--porcelain'):
+              raise SystemExit('Unexpected input for partition selection')
+          f.write_bytes(raw.replace(old, new))
+          if git(ufs,'diff','--numstat') != '1\t1\tRootLayout.h':
+              raise SystemExit('Expected exactly one changed line')
+          print(git(ufs, 'diff', '-U0'))
+          PY
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: tools
+        run: |
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          export PATH="$(brew --prefix rustup)/bin:$PATH"
+          echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+          # Fail fast, naming the tool, before building.
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw unifdef zstd; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
+      - name: Prepare private transfer
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fLsS --retry 3 https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-darwin-arm64.tar.gz -o age.tgz
+          echo '4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876  age.tgz' | shasum -a 256 -c -
+          tar -xzf age.tgz
+          ./age/age --version
+          echo 'age1pq1j9szvpg6essh2z42y5pawzjj4wfghxdugkwu5qc35zzspj3pcp5eq7su9gwpxnpak423ypu26ky2scpmexeyxq0zhytvdnqvtrzczrz9r00qpnx2a22pxk9qhzv3lc7crvna5kap7d9pgpz4dnp9nmx62atkp9t0ff2uhu2rcvt3mgtcn7x7fg0rx3dlsedrv6r36y9ytzw5zm5adw5c87s5vvapyphvsa0dspyvtxf48efrse63z0c936fp98lukpgcqxegrymk6f554p3k938ck6nkl09qmskvxlnjqsajwvw88y9864zquk26ausqte3y5gvtxkv5efdr7n3fh3xh4e2fws635xq0l9g2f4dh6yd6nruwyq00mw4v4p79gumhmd09casvrf6ngk9h7v5xdysk46qjqrtyh908tykc0gmsghmjdljfvn3esr94zsszndu6sjevjrvrheyh2et5p2nlfpslhyty4p0en9ly90exn32yg24zk6ncxpvpjsne0z98k4v0mqeetm3kqsa6ypjuh0gpmy8f9ycutdz4gcfzqgtlvzd8u5rft7z2qf2el56spd7f8qqxj9hxm76yrtqt807s9336s4fjyx0gxz9adtfurktjv3nyvuxvwe0nzy3rqsaupnp585n45almljlq4qqq3rtxm5wh9w9srr4szehq6adh2kmsm3xr05e9vv4rnsdxdgcp7sun9zetz3jvqp5y63s5gpvd9fjppxkjw8ay9nruxq04qas5ldup9tum85guw2ku4jgkdywpkr9xeaphkhrh28l00qu3zwvaa43crsrteh9myfkkyer2hqwf62dhfclgf5axr2yaj7slc79atpshwavhk782wl844x869s6l9k2qq8v8s64n9gxvke7sk8rrutaul4km3q9z3t8xq8qmffuu3fa6tv2trch7vq7p4sjz9waz3eszqpjs2wvl52fak3pgjg24zvyy4rxp85kkfn7wz6p5kdrztrc67lpc5qts0jcg4typmsjeq5yffm2t28v2g8pntd3lhargj9sg00axr2max6v7ze9hayn3vqnp85294gs8vugzzkuuaf2acg6kvals92vw5pl8hw0pjnpluqv9ae2h9zqy57y8e2p6u2fcc46vv0xp59axqw5zn9htjxtnltqezagvtws73v0mpxnr2j2h8nwtnyfvjdteqsyluwpsluszy07qke0hy5fyyqtj2d6tpx2ktdp662hnfxccy4afg55pzjg80j4zpuej9mk9fyrjrqavfp2mqk7v34us256ng24qlsfnyua5d53428j8keuk24c9kwvucsv3r4nzefvrye8rx4sprjh6excnchy97j0ks2gmh2xhwyp92spa562hk59xqttxklnjlv4t5umy0nc6p89cdjg9j42ap32v8km7easvzl9qc6ttezecy6ahtkt5azar3hujz94kxmy0k59naudc5w6rdy8fv7m0jy9vvzqdzxzn5xc4rgamyqez8yfy33vzv7t3uq9kgxunn06jydddadrgw2q2rejgyrhzeh67zfx3cg8hgsnmkfdtwclzj2tqhg536ze36aasrhtf8tnnjcfec86ucue7gevhule6mftvtadxnvtd9pv76jtlma6tqj9hr4emw22dqut4737wc964ulnncqj5xd7eqj8a0v6x02cm6mekgdedvyp42p0e6v30kzp3ua5pjjudk3nd7pdhg7prz9q8wpdjve8n4f0c54ttmfj8j2az5hstcqunwuuf8rp32v3uk9g2yvg8wpc3crygx3e48a9swlt4m4nrh78sw0yg57vtq75ps9nnztytljw80t3xzc66zgnmck3lhtg62d6drnfrtjwg6r5ds0ctyvvyvf09fcrl5sert3av008vgedt8mevhnx7uztc7e8qyyx92xz3' > recipient.txt
+          printf 'ready' | ./age/age -R recipient.txt -o "$RUNNER_TEMP/transport-test.age"
+      - name: Build upstream macOS for the 16 GB board
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: "00000001"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export UNIXNU_LAB_PASSWORD="$(openssl rand -hex 8)"
+          echo "::add-mask::$UNIXNU_LAB_PASSWORD"
+          printf '%s\n' "$UNIXNU_LAB_PASSWORD" > "$RUNNER_TEMP/initial-password.txt"
+          scripts/package.sh --os macos --page-size 16k --ram 16gb --gpu-backend native --init-data \
+            --unixnu "$GITHUB_WORKSPACE/UniXNU" --uefi "$GITHUB_WORKSPACE/uefi-sheng" \
+            --local-module "soc:sm8550=$GITHUB_WORKSPACE/UniXNU-sm8550-common"
+
+      - name: Collect outputs for local packaging
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import json, os, shutil, subprocess, tomllib
+          from pathlib import Path
+          target = Path('generic')
+          target.mkdir()
+          work = Path(os.environ['WORK_DIR'])
+          board = tomllib.loads(Path('device/board.toml').read_text())
+          fw = Path('uefi-sheng') / board['firmware']['fd'].format(target='DEBUG')
+          files = {
+              'generic-boot.img': work / 'boot/boot.img',
+              'initial-password.txt': Path(os.environ['RUNNER_TEMP']) / 'initial-password.txt',
+              'data.dbr': work / 'runtime/data.dbr',
+              'payload.img': work / 'payload/payload.img',
+              'author-boot-report.json': work / 'boot/boot.json',
+              'author-payload-report.json': work / 'payload/payload.json',
+              'author-package.manifest.json': work / 'package.manifest.json',
+              'root-policies.bin': work / 'tree/build/sheng-source-storage/root-policies.bin',
+              'SILICIUM_UEFI.fd': fw,
+              'board.toml': Path('device/board.toml'),
+          }
+          for name, path in files.items():
+              shutil.copyfile(path, target / name)
+          def git(path, *args):
+              return subprocess.check_output(['git','-C',path,*args],text=True).strip()
+          repos = ['device','UniXNU','NativeMetal','uefi-sheng','UniXNU-sm8550-common','device/drivers/ShengUfs']
+          info = dict(run_id=os.environ['GITHUB_RUN_ID'], attempt=os.environ['GITHUB_RUN_ATTEMPT'],
+                      workflow_commit=os.environ['GITHUB_SHA'], partition='unixnu',
+                      sources={repo:git(repo,'rev-parse','HEAD') for repo in repos},
+                      changed_lines=git(repos[-1], 'diff', '-U0', '--', 'RootLayout.h'),
+                      generic=False)
+          (target/'handoff.json').write_text(json.dumps(info, indent=2)+'\n')
+          PY
+          set -euo pipefail
+          tar -C generic -cf - . | zstd -q -T0 -1 | ./age/age -R recipient.txt -o macos-sheng.tar.zst.age
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-macos27-unixnu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: macos-sheng.tar.zst.age
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
