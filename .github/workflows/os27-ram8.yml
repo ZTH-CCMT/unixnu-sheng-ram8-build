@@ -128,10 +128,41 @@ jobs:
           "$TOOLCHAIN_DIR/clang" --target=aarch64-pc-windows-msvc -c "$RUNNER_TEMP/arm.c" -o "$RUNNER_TEMP/arm.obj"
           "$TOOLCHAIN_DIR/lld-link" /entry:efi_main /subsystem:efi_application /machine:arm64 /nodefaultlib "/out:$RUNNER_TEMP/arm.efi" "$RUNNER_TEMP/arm.obj"
           file "$RUNNER_TEMP/arm.efi"
+          # Keep Xcode clang first. Make only the versioned object tools discoverable.
+          HOST_TOOLS="$RUNNER_TEMP/native-metal-llvm"
+          mkdir -p "$HOST_TOOLS"
+          for tool in llvm-objcopy llvm-nm llvm-objdump llvm-readobj llvm-ar llvm-ranlib llvm-strip; do
+            if [ -x "$LLVM_PREFIX/bin/$tool" ]; then ln -sf "$LLVM_PREFIX/bin/$tool" "$HOST_TOOLS/$tool"; fi
+          done
+          echo "$HOST_TOOLS" >> "$GITHUB_PATH"
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Exercise the NativeMetal host lookup before building
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import runpy, subprocess, tempfile
+          from pathlib import Path
+          p = runpy.run_path('UniXNU/scripts/build-native-metal-plugin.py')
+          lookup = p['find_tool']
+          objcopy = lookup('llvm-objcopy', ('/opt/homebrew/opt/llvm/bin/llvm-objcopy', '/usr/local/opt/llvm/bin/llvm-objcopy'))
+          if not objcopy:
+              raise SystemExit('NativeMetal cannot locate llvm-objcopy')
+          print('NativeMetal found', objcopy, flush=True)
+          subprocess.run([objcopy, '--version'], check=True)
+          with tempfile.TemporaryDirectory() as tmp:
+              src = Path(tmp) / 'host-test.c'
+              src.write_text("int host_version(void) { return 1; }")
+              obj = src.with_suffix('.o')
+              copy = Path(tmp) / 'output.o'
+              subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', '-target', 'arm64e-apple-macos27.0', '-c', src, '-o', obj], check=True)
+              subprocess.run([objcopy, '--redefine-sym=_host_version=_host_test_version', obj, copy], check=True)
+              if '_host_test_version' not in subprocess.check_output(['xcrun', 'nm', copy], text=True):
+                  raise SystemExit('NativeMetal ARM64e object tool test failed')
+          PY
+
       - name: Install device tree, FAT and firmware utilities
         env:
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
