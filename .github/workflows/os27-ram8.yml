@@ -1,5 +1,5 @@
-name: sheng macOS 27.3 V88 native APFS view
-run-name: "UniXNU sheng macOS 27.3 26C5035r | V88 native storage view | existing Data boot | unixnu partition"
+name: sheng macOS 27.3 V89 seeded administrator
+run-name: "UniXNU sheng macOS 27.3 26C5035r | V89 manual login | fresh administrator | unixnu partition"
 
 on:
   workflow_dispatch:
@@ -124,13 +124,15 @@ jobs:
           test "$(git -C UniXNU diff --ignore-submodules=all --name-only)" = scripts/build-boot-runtime.py
           git -C UniXNU/drivers/AppleKeyStoreState diff --check
           git -C UniXNU diff --check -- scripts/build-boot-runtime.py
-      - name: Test native account setup on the pinned sources
+      - name: Test V88 control and V89 clean account template
         run: |
           set -eu
           python3 -B auth-workflow/auth415/test_enroll_current.py
           python3 -B auth-workflow/auth415/test_native_setup.py device/board.toml UniXNU/scripts
-          python3 auth-workflow/auth415/native_setup.py prepare device/board.toml "$WORK_DIR"
-          git -C device diff --check -- board.toml
+          python3 -B auth-workflow/auth415/test_seeded_setup.py device/board.toml UniXNU/scripts
+          python3 -B auth-workflow/auth415/seeded_setup.py prepare device/board.toml UniXNU "$WORK_DIR"
+          git -C device diff --exit-code -- board.toml
+          git -C UniXNU diff --check -- scripts/make-macos-data-seed.py scripts/unixnu/runtime.py
       - name: select Xcode
         run: |
           XCODE_DEV=""
@@ -235,10 +237,10 @@ jobs:
             --unixnu "$GITHUB_WORKSPACE/UniXNU" --uefi "$GITHUB_WORKSPACE/uefi-sheng" \
             --local-module "soc:sm8550=$GITHUB_WORKSPACE/UniXNU-sm8550-common"
 
-      - name: Verify effective native enrollment profile
+      - name: Verify fresh Data and encrypted first-login handoff
         run: |
           set -eu
-          python3 auth-workflow/auth415/native_setup.py verify device/board.toml "$WORK_DIR"
+          python3 -B auth-workflow/auth415/seeded_setup.py verify device/board.toml UniXNU "$WORK_DIR"
           python3 auth-workflow/auth415/volume_view.py verify "$WORK_DIR/tree"
       - name: Collect outputs for local packaging
         run: |
@@ -254,6 +256,7 @@ jobs:
           files = {
               'generic-boot.img': work / 'boot/boot.img',
               'data.dbr': work / 'runtime/data.dbr',
+              'first-login.age': work / 'runtime/first-login.age',
               'payload.img': work / 'payload/payload.img',
               'author-boot-report.json': work / 'boot/boot.json',
               'author-payload-report.json': work / 'payload/payload.json',
@@ -271,8 +274,8 @@ jobs:
                       workflow_commit=os.environ['GITHUB_SHA'], partition='unixnu',
                       sources={repo:git(repo,'rev-parse','HEAD') for repo in repos},
                       changed_lines=git(repos[-1], 'diff', '-U0', '--', 'RootLayout.h'),
-                      enrollment='setup-assistant', isolated_fresh_data_only=True, generic=False,
-                      existing_data_boot='preserve-local-seed', late_store_read=True,
+                      enrollment='seeded-admin-manual-login', auto_login=False, isolated_fresh_data_only=True, generic=False,
+                      existing_data_boot='only-matching-v89', late_store_read=True,
                       native_account_storage_view=True, fresh_data_role=64, grouped_install=False)
           (target/'handoff.json').write_text(json.dumps(info, indent=2)+'\n')
           PY
@@ -280,7 +283,7 @@ jobs:
           tar -C generic -cf - . | zstd -q -T0 -1 | ./age/age -R recipient.txt -o macos-sheng.tar.zst.age
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos27-v88-apfs-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-macos27-v89-setup-account-${{ github.run_id }}-${{ github.run_attempt }}
           path: macos-sheng.tar.zst.age
           retention-days: 1
           if-no-files-found: error
