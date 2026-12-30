@@ -1,0 +1,53 @@
+--- a/scripts/unixnu/runtime.py
++++ b/scripts/unixnu/runtime.py
+@@ -19,3 +19,44 @@
+
+-def seed_uuid(tree, path):
++def _read_lab_pair(extents, recorded):
++    # Only for a disposable 4 KiB-sector image whose volume IDs were read by
++    # diskutil from the freshly attached lab disk. No automatic fallback.
++    if set(recorded) != {'System','Data'}:
++        raise Error('expected System and Data inventory')
++    by_role={role:uuid.UUID(str(recorded[name])).bytes for role,name in ((1,'System'),(64,'Data'))}
++    if bytes(16) in by_role.values() or len(set(by_role.values())) != 2:
++        raise Error('invalid pair identities')
++    heads={}
++    for offset,chunk in extents:
++        if offset%4096 or len(chunk)%4096:
++            raise Error('misaligned lab image')
++        for start in range(0,len(chunk),4096):
++            p=chunk[start:start+4096]
++            if p[32:36]!=b'APSB' or p[24:26]!=b'\r\0':
++                continue
++            key=bytes(p[240:256])
++            xid=int.from_bytes(p[16:24],'little')
++            if not any(key) or not xid:
++                raise Error('invalid volume header')
++            stamp=(int.from_bytes(p[964:966],'little'),bytes(p[1008:1024]))
++            if key not in heads or xid>heads[key][0]:
++                heads[key]=(xid,set())
++            if xid==heads[key][0]:
++                heads[key][1].add(stamp)
++    actual={}
++    for key,(_,stamps) in heads.items():
++        if len(stamps)!=1:raise Error('ambiguous checkpoint')
++        role,group=next(iter(stamps))
++        if role not in (1,4,8,16,64) or role in actual:
++            raise Error('unexpected or ambiguous volume role')
++        actual[role]=(key,group)
++    if set(actual)!={1,4,8,16,64}:
++        raise Error('not the expected five-volume lab fixture')
++    if any(actual[role][0]!=key for role,key in by_role.items()):
++        raise Error('pair identity changed')
++    if not any(actual[64][1]) or actual[64][1]!=actual[1][1]:
++        raise Error('different or missing group')
++    return str(uuid.UUID(bytes=actual[64][0])).upper()
++
++
++def seed_uuid(tree, path, *, lab_pair=None):
+     spec = importlib.util.spec_from_file_location('runtime_packed_ramdisk', tree / 'drivers/DarwinBoot/Test/packed_ramdisk.py')
+@@ -24,2 +65,4 @@
+     _, extents = module.regions(path.read_bytes())
++    if lab_pair is not None:
++        return _read_lab_pair(extents, lab_pair)
+     identities = set()

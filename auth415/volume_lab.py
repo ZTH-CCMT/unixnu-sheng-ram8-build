@@ -137,5 +137,23 @@ def lab(core, grouped):
         print('PASS detached scratch disk only: same nonempty APFS group on System and Data. No boot/login test.')
 
 
+        packed = Path(folder) / 'lab.dbr'
+        helpers['packed_ramdisk'].pack(raw,packed)
+        sys.path.insert(0,str(core/'scripts'))
+        from unixnu.runtime import seed_uuid, Error
+        try:
+            seed_uuid(core, packed)
+        except Error as err:
+            if 'exactly one volume UUID' not in str(err):
+                raise
+        else:
+            raise ValueError('single-volume mode unexpectedly accepted the group')
+        ids = {name:str(uuid.UUID(bytes=key)) for name,key in pair.items()}
+        answer = seed_uuid(core, packed, lab_pair=ids)
+        if uuid.UUID(answer) != uuid.UUID(vol):
+            raise ValueError('the packed lab image selected the wrong volume')
+        print('PASS packed group resolves to the original Data identity only in explicit grouped mode')
+
+
 if __name__ == '__main__':
     lab(Path(sys.argv[1]).resolve(), '--grouped' in sys.argv[2:])

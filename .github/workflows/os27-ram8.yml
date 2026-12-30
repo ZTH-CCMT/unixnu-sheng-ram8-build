@@ -1,5 +1,5 @@
 name: sheng macOS APFS layout lab
-run-name: "APFS lab | isolated System + Data | no device image"
+run-name: "APFS lab | five-volume pack and readback | no device image"
 on:
   push:
     branches: [sheng-macos27-apfs-lab]
@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   check-volumes:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +27,7 @@ jobs:
             drivers/DarwinBoot
       - name: Load pinned image helper
         run: git -C UniXNU submodule update --init --depth 1 -- drivers/DarwinBoot
-      - name: Baseline with a single disposable Data volume
-        run: python3 -B -u auth415/volume_lab.py UniXNU
-      - name: Create the group and verify membership on the detached disk image
+      - name: Apply opt-in reader to the pinned lab checkout only
+        run: git -C UniXNU apply "$GITHUB_WORKSPACE/auth415/binding-lab-only.patch"
+      - name: Create five volumes, detach, pack, and check the Data identity
         run: python3 -B -u auth415/volume_lab.py UniXNU --grouped
