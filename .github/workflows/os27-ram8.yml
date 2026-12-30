@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: upstream-macos27-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/sheng-macos27-paired-device91' }}
 
 jobs:
   package:
