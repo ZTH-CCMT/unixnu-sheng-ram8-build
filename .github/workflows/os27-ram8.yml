@@ -1,8 +1,8 @@
-name: sheng macOS APFS layout lab
-run-name: "APFS lab | 26C5035r independent Data and OS replay control | no device image"
+name: sheng macOS paired storage integration
+run-name: "V91 | ARM64 paired disk C++ build and native APFS remount | 26C5035r"
 on:
   push:
-    branches: [sheng-macos27-apfs-lab]
+    branches: [sheng-macos27-pair-build]
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,6 +30,29 @@ jobs:
         run: git -C UniXNU submodule update --init --depth 1 -- drivers/DarwinBoot
       - name: Check replay with explicit zero pages and reject damaged input
         run: python3 -B auth415/test_paired_delta.py UniXNU
+      - uses: actions/checkout@v4
+        with:
+          repository: yzddmr6/onepluspad-2pro-macos
+          ref: c5dee36fa8637bc6b558168fc0609f5ae8750547
+          path: community
+          persist-credentials: false
+          sparse-checkout: |
+            image/apfs-tools/scripts
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/RamBlock
+          ref: 847e7207056bd9d2b93543b43cc272fdf6ebf57d
+          path: pair/upstream
+          persist-credentials: false
+      - name: Compile paired disk reader and fault tests on Apple silicon
+        run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          cd pair
+          python3 -B make_candidate.py
+          xcrun clang++ -arch arm64 -std=c++17 -O2 -Icandidate -Iupstream check.cpp -o paired-reader
+          xcrun clang++ -arch arm64 -std=c++17 -O2 -Icandidate -Iupstream trial.cpp -o trial
+          file paired-reader
       - name: Use the same Apple restore tools as the sheng build
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -37,7 +60,7 @@ jobs:
           df -h .
           command -v aea
           command -v ipsw || brew install blacktop/tap/ipsw
-      - name: Replay a real OS plus fresh Data without requesting a volume group
+      - name: Verify the real OS and fresh Data with Apple native volume group checks
         env:
           UNIXNU_IPSW_JOBS: '20'
-        run: python3 -B -u auth415/system_data_lab.py UniXNU --separate-control
+        run: python3 -B -u auth415/community_lab.py UniXNU community
