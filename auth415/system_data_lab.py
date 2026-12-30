@@ -152,7 +152,15 @@ def main(core,work):
                 call('sudo','-n',sys.executable,'-B',Path(__file__).resolve(),'--populate',
                      core,system,data,timeout=280)
                 print('PASS created fresh Data template; no accounts or setup-skip flags added')
-    with attached(scratch,nx,helper,True) as (container,inspect):
+    from paired_delta import pack_delta, restore, compare
+    codec=helper['packed_ramdisk']
+    delta=pack_delta(path,scratch,codec)
+    recovered=work/'replay.raw'
+    clone(path,recovered)
+    restore(delta,recovered,TARGET,codec)
+    compare(scratch,recovered,SOURCE_BYTES)
+    print('PASS delta replayed against the pinned read-only base; explicitly stored zero pages kept')
+    with attached(recovered,nx,helper,True) as (container,inspect):
         rows=inspect()
         require({k:v[1] for k,v in rows.items()}==identities,'volumes changed on reattach')
         groups=subprocess.check_output(['diskutil','apfs','listVolumeGroups',container],text=True,timeout=40)
@@ -181,7 +189,15 @@ def populate(core,system,data):
             and not (data/'private').exists(),'mount safety check')
     sys.path.insert(0,str(core/'scripts'))
     seed=runpy.run_path(str(core/'scripts/make-macos-data-seed.py'))
-    seed['copy_template'](system/seed['TEMPLATE'],data)
+    # The sheng builder compacts the clean template on an independent scratch disk,
+    # then copies it across so deleted staging blocks never enter the final delta.
+    with tempfile.TemporaryDirectory(prefix='os-data-prep-') as private:
+        with seed['new_volume'](Path(private)/'stage.cdr','2g') as stage:
+            seed['copy_template'](system/seed['TEMPLATE'],stage)
+            seed['link_template_directories'](stage)
+            seed['link_template_files'](stage)
+            seed['remove_volume_logs'](stage)
+            call('ditto',stage,data,timeout=140)
     check_template(data)
 
 

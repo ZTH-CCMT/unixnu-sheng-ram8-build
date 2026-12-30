@@ -1,5 +1,5 @@
 name: sheng macOS APFS layout lab
-run-name: "APFS lab | 26C5035r real System and fresh Data | no device image"
+run-name: "APFS lab | 26C5035r OS + paired Data delta replay | no device image"
 on:
   push:
     branches: [sheng-macos27-apfs-lab]
@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   check-volumes:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +28,8 @@ jobs:
             profiles/os/macos-27.3-26C5035r
       - name: Load pinned image helper
         run: git -C UniXNU submodule update --init --depth 1 -- drivers/DarwinBoot
+      - name: Check replay with explicit zero pages and reject damaged input
+        run: python3 -B auth415/test_paired_delta.py UniXNU
       - name: Use the same Apple restore tools as the sheng build
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
