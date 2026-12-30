@@ -23,6 +23,68 @@ at_console() {
         [ "$(id -un)" = "$me" ] && [ "$(id -u)" = "$uid" ]
 }
 
+# Cross-check the console account only. Do not print names, GUIDs, directory
+# attributes, raw logs, or mount information. Ignore unknown diskutil formats.
+data_match() {
+    row=$(dscl . -read "/Users/$me" GeneratedUID 2>/dev/null) || { echo unknown; return; }
+    case "$row" in "GeneratedUID: "*) guid=${row#GeneratedUID: };; *) echo unknown; return;; esac
+    case "$guid" in *[!a-fA-F0-9-]*|'') echo unknown; return;; esac
+    listing=$(diskutil apfs listUsers /System/Volumes/Data 2>/dev/null) || { echo unknown; return; }
+    printf '%s\n' "$guid" "$listing" | awk '
+        function uuid(x, a) {
+            return split(x,a,"-")==5 && length(a[1])==8 && length(a[2])==4 &&
+                   length(a[3])==4 && length(a[4])==4 && length(a[5])==12 &&
+                   x !~ /[^0-9a-fA-F-]/
+        }
+        NR==1 { key=toupper($0); next }
+        /No [Cc]ryptographic [Uu]sers/ {empty=1}
+        /[Cc]ryptographic [Uu]sers.*\([0-9]+ found\)/ {
+            line=$0; sub(/^.*\(/,"",line); expected=line+0; header=1
+        }
+        /\+--/ {
+            if(!uuid($NF)) bad=1
+            current=toupper($NF); count++; next
+        }
+        /Type:/ {
+            if(!length(current)) bad=1
+            if(current==key && /Type:[ \t]*Local Open Directory User[ \t]*$/) hit++
+            types++; current=""
+        }
+        END {
+            if(!uuid(key) || bad || count!=types || hit>1) print "unknown"
+            else if((empty && !count && !expected) || (header && expected==0 && !count)) print "empty"
+            else if(!header || count!=expected || empty) print "unknown"
+            else if(hit==1) print "matched"
+            else print "unmatched"
+        }'
+}
+registration() {
+    mark=未知
+    if attr=$(dscl . -read "/Users/$me" AuthenticationAuthority 2>/dev/null); then
+        case "$attr" in
+            *";DisabledTags;SecureToken"*) mark=存在禁用标记;;
+            *";SecureToken;"*) mark=存在令牌属性;;
+            *";ShadowHash;"*) mark=存在本地密码记录;;
+        esac
+    fi
+    relation=$1
+    case "$relation" in
+        matched) record=有当前账户的本地用户记录;;
+        unmatched) record=有记录但未匹配当前账户;;
+        empty) record=未列出加密用户;;
+        *) record=无法核实;;
+    esac
+    printf '%s' "账户：$mark。Data 卷：$record。"
+}
+registered() {
+    match=$(data_match)
+    details=$(registration "$match")
+    case "$match" in
+        matched) stop 0 "$1 $details 请另测系统设置授权。";;
+        *) stop 8 "$1 $details 两处未能核对，请勿重复申请。";;
+    esac
+}
+
 mode=check
 if [ "$#" -eq 1 ] && [ "$1" = --grant-current ]; then
     mode=grant
@@ -38,7 +100,7 @@ case "$me" in ''|-*|*[!a-zA-Z0-9_.-]*) stop 2 '当前账户短名超出支持范
 record=$(dscl . -read "/Users/$me" UniqueID 2>/dev/null) || stop 2 '本地账户不可用。'
 [ "$record" = "UniqueID: $uid" ] || stop 2 '本机目录记录与当前桌面账户不一致。'
 case "$(secure_state "$me")" in
-    enabled) stop 0 '当前管理员已有 SecureToken。没有修改。请单独核对系统设置里的授权。';;
+    enabled) registered '系统报告已有 SecureToken。没有修改。';;
     disabled) ;;
     *) stop 3 '无法确认当前账户的令牌状态，没有修改。';;
 esac
@@ -61,7 +123,8 @@ USERS
 
 if [ -z "$candidate" ]; then
     [ "$uncertain" = 0 ] || stop 3 '有管理员状态无法核实，没有修改。'
-    stop 4 '未找到已持令牌的其他普通本地管理员。无法执行授权转交，没有修改。'
+    details=$(registration "$(data_match)")
+    stop 4 "没有已持令牌的其他本地管理员。$details 未修改账户。"
 fi
 [ "$mode" = grant ] || stop 0 '存在已持令牌的其他管理员。只读检查完成。使用 --grant-current 才会向系统申请授权。'
 [ -t 0 ] && [ -t 1 ] || stop 2 '授权需要本机交互式终端。'
@@ -73,7 +136,7 @@ rc=0
 sysadminctl interactive -secureTokenOn "$me" -password - || rc=$?
 after=$(secure_state "$me")
 if [ "$after" = enabled ] && [ "$rc" = 0 ]; then
-    stop 0 '系统复查确认当前账户已启用 SecureToken。请保持会话并验证系统设置授权。'
+    registered '系统复查报告 SecureToken 已启用。'
 fi
 case "$after" in
     enabled) stop 5 '系统命令返回异常，但当前账户已显示启用。请单独核对授权，勿重复运行。';;

@@ -21,9 +21,28 @@ id() {
 dscl() {
     case "$*" in
         '. -read /Users/testA UniqueID') echo 'UniqueID: 501';;
+        '. -read /Users/testA GeneratedUID')
+            if [ "$scenario" = invalidguid ]; then echo 'GeneratedUID: bad'; return; fi
+            echo 'GeneratedUID: A0000000-0000-4000-8000-0000000000AF';;
+        '. -read /Users/testA AuthenticationAuthority') echo 'AuthenticationAuthority: ;ShadowHash; ;DisabledTags;SecureToken';;
         '. -list /Users UniqueID') printf 'testA 501\ntestB 502\n';;
         *) return 9;;
     esac
+}
+diskutil() {
+    [ "$*" = 'apfs listUsers /System/Volumes/Data' ] || return 9
+    case "$scenario" in
+      listfailed) return 1;;
+      empty) echo 'Cryptographic users for disk4s6 (0 found)'; return 0;;
+      broken) echo 'Unknown result'; return 0;;
+      truncated) echo 'Cryptographic users for disk4s6 (2 found)';;
+      *) echo 'Cryptographic users for disk4s6 (1 found)';;
+    esac
+    case "$scenario" in
+      otherguid) echo '+-- B0000000-0000-4000-8000-0000000000AF';;
+      *) echo '+-- a0000000-0000-4000-8000-0000000000af';;
+    esac
+    if [ "$scenario" = recovery ]; then echo '    Type: Personal Recovery User'; else echo '    Type: Local Open Directory User'; fi
 }
 sysadminctl() {
     if [ "$1" = -secureTokenStatus ]; then
@@ -37,7 +56,7 @@ sysadminctl() {
             esac;;
           testA)
             case "$scenario:$applied" in
-                ok:yes|already:*|partial:yes) result=ENABLED;;
+                ok:yes|already:*|partial:yes|invalidguid:yes|otherguid:yes|empty:yes|recovery:yes|listfailed:yes|broken:yes|truncated:yes) result=ENABLED;;
                 unreadable:yes) return 1;;
                 malformed:*) echo unsupported; return;;
             esac;;
@@ -71,6 +90,22 @@ class Enrollment(unittest.TestCase):
         self.assertEqual(result.stdout.count(b'native-call'), calls, result.stderr+result.stdout)
         self.assertNotIn(b'testA', result.stdout+result.stderr)
         self.assertNotIn(b'testB', result.stdout+result.stderr)
+
+        self.assertNotIn(b'0000-4000',result.stdout+result.stderr)
+        self.assertNotIn(b"ShadowHash",result.stdout+result.stderr)
+        if name=="none":
+            self.assertIn("存在禁用标记".encode(),result.stdout)
+        if name=="otherguid" or name=="recovery":
+            self.assertIn("未匹配当前账户".encode(),result.stdout)
+        if name=="empty":
+            self.assertIn("未列出加密用户".encode(),result.stdout)
+        if name in {"truncated","broken","invalidguid","listfailed"}:
+            self.assertIn("无法核实".encode(),result.stdout)
+
+    def test_no_false_success(self):
+        for s in ("listfailed","invalidguid","otherguid","recovery","broken","truncated","empty"):
+            with self.subTest(scenario=s):
+                self.exercise(s,8,1)
 
     def test_native_flow(self):
         for name, rc, calls in [('ok',0,1),('none',4,0),('denied',3,0),('notadmin',4,0),

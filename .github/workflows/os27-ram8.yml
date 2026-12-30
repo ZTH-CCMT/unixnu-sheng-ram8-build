@@ -1,5 +1,5 @@
-name: sheng macOS 27.3 isolated Setup Assistant trial
-run-name: "UniXNU sheng macOS 27.3 26C5035r | #85 + native first user (isolated Data only) | unixnu partition"
+name: sheng macOS 27.3 account store readiness
+run-name: "UniXNU sheng macOS 27.3 26C5035r | #85 + AKS Data readiness | existing Data boot | unixnu partition"
 
 on:
   workflow_dispatch:
@@ -114,7 +114,12 @@ jobs:
       - name: Integrate verified software authentication on top of build 84
         run: |
           set -eu
+          mkdir -p store-test/references
+          cp device/package/KeyStoreProbe.cpp UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp verified-fv/drivers/common/platform/KeyStoreStandIn.cpp store-test/references/
+          ( cd store-test && python3 -B ../auth-workflow/auth415/test_ready.py references )
           python3 auth-workflow/auth415/integrate.py UniXNU verified-fv
+          python3 auth-workflow/auth415/store_ready.py device UniXNU
+          git -C device diff --check -- package/KeyStoreProbe.cpp
           test "$(git -C UniXNU/drivers/AppleKeyStoreState diff --name-only)" = NativeKeyStoreEvents.cpp
           test "$(git -C UniXNU diff --ignore-submodules=all --name-only)" = scripts/build-boot-runtime.py
           git -C UniXNU/drivers/AppleKeyStoreState diff --check
@@ -248,14 +253,15 @@ jobs:
                       workflow_commit=os.environ['GITHUB_SHA'], partition='unixnu',
                       sources={repo:git(repo,'rev-parse','HEAD') for repo in repos},
                       changed_lines=git(repos[-1], 'diff', '-U0', '--', 'RootLayout.h'),
-                      enrollment='setup-assistant', isolated_fresh_data_only=True, generic=False)
+                      enrollment='setup-assistant', isolated_fresh_data_only=True, generic=False,
+                      existing_data_boot='preserve-local-seed', late_store_read=True)
           (target/'handoff.json').write_text(json.dumps(info, indent=2)+'\n')
           PY
           set -euo pipefail
           tar -C generic -cf - . | zstd -q -T0 -1 | ./age/age -R recipient.txt -o macos-sheng.tar.zst.age
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos27-fresh-setup-only-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-macos27-data-ready-${{ github.run_id }}-${{ github.run_attempt }}
           path: macos-sheng.tar.zst.age
           retention-days: 1
           if-no-files-found: error
