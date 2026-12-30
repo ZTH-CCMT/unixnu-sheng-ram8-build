@@ -1,8 +1,10 @@
-name: sheng macOS 27.3 V89 seeded administrator
-run-name: "UniXNU sheng macOS 27.3 26C5035r | V89 manual login | fresh administrator | unixnu partition"
+name: sheng macOS 27.3 paired boot V91
+run-name: "UniXNU sheng macOS 27.3 26C5035r | V91 paired disk | volatile Data | ordinary Boot | unixnu partition"
 
 on:
   workflow_dispatch:
+  push:
+    branches: [sheng-macos27-paired-device91]
 
 permissions:
   contents: read
@@ -159,13 +161,29 @@ jobs:
           git -C UniXNU diff --check
       - name: Check the new Data role on a disposable disk
         run: python3 -B auth-workflow/auth415/volume_lab.py UniXNU
-      - name: Independent System and Data group experiment (not packaged)
-        continue-on-error: true
+      - uses: actions/checkout@v4
+        with:
+          repository: yzddmr6/onepluspad-2pro-macos
+          ref: c5dee36fa8637bc6b558168fc0609f5ae8750547
+          path: community
+          persist-credentials: false
+          sparse-checkout: |
+            image/apfs-tools/scripts
+      - name: Check RAM-only paired IO and wire the single sheng provider
         run: |
-          if ! python3 -B auth-workflow/auth415/volume_lab.py UniXNU --grouped; then
-            echo "::warning::Experimental grouped disk failed. It is not shipped with the single-volume sheng payload."
-            exit 1
-          fi
+          set -euo pipefail
+          p=auth-workflow/pair91
+          python3 -B "$p/test_paired_delta.py" UniXNU
+          xcrun clang++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -O2 -IUniXNU/drivers/RamBlock "$p/test.cpp" -o "$RUNNER_TEMP/test-pair"
+          "$RUNNER_TEMP/test-pair"
+          rc=0
+          "$RUNNER_TEMP/test-pair" negative > "$RUNNER_TEMP/negative-report" 2>&1 || rc=$?
+          test "$rc" = 1
+          grep -q 'all.b==ref' "$RUNNER_TEMP/negative-report"
+          python3 -B "$p/apply.py" UniXNU device
+          git -C device/drivers/ShengUfs diff --check
+          git -C UniXNU/drivers/RamBlock diff --check
+          git -C device diff --check -- package/SourceStorage.cpp
       - name: tools
         run: |
           brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
@@ -241,7 +259,7 @@ jobs:
         run: |
           set -eu
           python3 -B auth-workflow/auth415/seeded_setup.py verify device/board.toml UniXNU "$WORK_DIR"
-          python3 auth-workflow/auth415/volume_view.py verify "$WORK_DIR/tree"
+          python3 -B auth-workflow/pair91/verify.py "$WORK_DIR"
       - name: Collect outputs for local packaging
         run: |
           set -eu
@@ -255,7 +273,8 @@ jobs:
           fw = Path('uefi-sheng') / board['firmware']['fd'].format(target='DEBUG')
           files = {
               'generic-boot.img': work / 'boot/boot.img',
-              'data.dbr': work / 'runtime/data.dbr',
+              'data.dbr': work / 'runtime/pair91.dbr',
+              'paired.json': work / 'runtime/paired.json',
               'first-login.age': work / 'runtime/first-login.age',
               'payload.img': work / 'payload/payload.img',
               'author-boot-report.json': work / 'boot/boot.json',
@@ -275,15 +294,15 @@ jobs:
                       sources={repo:git(repo,'rev-parse','HEAD') for repo in repos},
                       changed_lines=git(repos[-1], 'diff', '-U0', '--', 'RootLayout.h'),
                       enrollment='seeded-admin-manual-login', auto_login=False, isolated_fresh_data_only=True, generic=False,
-                      existing_data_boot='only-matching-v89', late_store_read=True,
-                      native_account_storage_view=True, fresh_data_role=64, grouped_install=False)
+                      existing_data_boot='none-volatile-91', late_store_read=True,
+                      native_account_storage_view=True, fresh_data_role=64, grouped_install=True, volatile_trial=True)
           (target/'handoff.json').write_text(json.dumps(info, indent=2)+'\n')
           PY
           set -euo pipefail
           tar -C generic -cf - . | zstd -q -T0 -1 | ./age/age -R recipient.txt -o macos-sheng.tar.zst.age
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos27-v89-setup-account-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-macos27-v91-paired-${{ github.run_id }}-${{ github.run_attempt }}
           path: macos-sheng.tar.zst.age
           retention-days: 1
           if-no-files-found: error
