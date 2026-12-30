@@ -107,7 +107,7 @@ def verify_system(sysvol):
     print('PASS real System is mounted read-only with expected build, launchd and Data template')
 
 
-def main(core,work):
+def main(core,work,separate):
     sys.path.insert(0,str(core/'scripts'))
     from unixnu.ipsw import Ipsw
     board=tomllib.loads((core/PROFILE).read_text())
@@ -133,9 +133,13 @@ def main(core,work):
         call('diskutil','apfs','resizeContainer',container,'0',timeout=240)
         roles=inspect()
         require(roles['System'][1]==sid,'lost System after growth')
-        print('Adding Data to the existing System, with groupWith')
-        call('diskutil','apfs','addVolume',container,'APFS','Data','-role','D',
-             '-groupWith',roles['System'][0],'-nomount')
+        if separate:
+            print('CONTROL: independent Data role on the same container. No volume group requested.')
+            call('diskutil','apfs','addVolume',container,'APFS','Data','-role','D','-nomount')
+        else:
+            print('Adding Data to the existing System, with groupWith')
+            call('diskutil','apfs','addVolume',container,'APFS','Data','-role','D',
+                 '-groupWith',roles['System'][0],'-nomount')
         pair=inspect()
         require(pair['System'][1]==sid and pair['Data'][1]!=sid,'group identity')
         for name,flag in (('Preboot','B'),('Recovery','R'),('VM','V')):
@@ -154,6 +158,7 @@ def main(core,work):
                 print('PASS created fresh Data template; no accounts or setup-skip flags added')
     from paired_delta import pack_delta, restore, compare
     codec=helper['packed_ramdisk']
+    print('Packing changes relative to the unchanged Apple image')
     delta=pack_delta(path,scratch,codec)
     recovered=work/'replay.raw'
     clone(path,recovered)
@@ -164,12 +169,18 @@ def main(core,work):
         rows=inspect()
         require({k:v[1] for k,v in rows.items()}==identities,'volumes changed on reattach')
         groups=subprocess.check_output(['diskutil','apfs','listVolumeGroups',container],text=True,timeout=40)
-        require(all(v[0] in groups for v in (rows['System'],rows['Data'])), 'missing volume group')
+        members=[bool(re.search(r'\b'+rows[k][0]+r'\b',groups)) for k in ('System','Data')]
+        print('Volume group listing contains System/Data:',members)
+        if not separate:
+            require(all(members),'missing volume group')
+
         with mounted(work,rows['System'][0],True) as system:
             verify_system(system)
             with mounted(work,rows['Data'][0],True) as data:
                 check_template(data)
-                print('PASS diskutil group, stable System and persisted Data files after detached read-only reattachment')
+                print('PASS original System identity and fresh Data survived read-only reattachment')
+    if separate:
+        print('CONTROL complete: block reconstruction only; this does not demonstrate pairing')
     print('PASS original image kept separate; this experiment does not boot a device')
 
 
@@ -208,4 +219,5 @@ if __name__=='__main__':
     else:
         require(os.environ.get('GITHUB_ACTIONS')=='true' and os.geteuid()!=0,'CI only')
         with tempfile.TemporaryDirectory(prefix='os-data-lab-') as tmp:
-            main(Path(sys.argv[1]).resolve(),Path(tmp).resolve())
+            require(sys.argv[2:] in ([],['--separate-control']),'unknown mode')
+            main(Path(sys.argv[1]).resolve(),Path(tmp).resolve(),len(sys.argv)==3)
