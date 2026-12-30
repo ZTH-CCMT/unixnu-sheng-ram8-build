@@ -1,5 +1,5 @@
 name: sheng macOS 27.3 upstream
-run-name: "UniXNU sheng macOS 27.3 26C5035r | unixnu partition"
+run-name: "UniXNU sheng macOS 27.3 26C5035r | #79 + PR 373 | unixnu partition"
 
 on:
   workflow_dispatch:
@@ -54,6 +54,18 @@ jobs:
           path: UniXNU-sm8550-common
           submodules: false
           persist-credentials: false
+      - name: Apply only sheng PR 373 button logic to build 79
+        run: |
+          set -eu
+          # Apply only the upstream ButtonProbe change. Keep the #79 checkout, pins and porting record.
+          test "$(git -C device rev-parse HEAD)" = "989cd27e39b52b74dad43d1f2b20541111d936ca"
+          wake=af9f829a54cd32e565077be3015aef1cc92c1c00
+          git -C device fetch -q --no-tags --depth=1 https://github.com/UniXNU/UniXNU-sheng.git "$wake"
+          git -C device restore --source="$wake" --worktree -- package/ButtonProbe.cpp
+          git -C device diff --check -- package/ButtonProbe.cpp
+          test "$(git -C device diff --ignore-submodules=all --name-only)" = package/ButtonProbe.cpp
+          git -C device diff --exit-code "$wake" -- package/ButtonProbe.cpp
+          git -C device diff --stat -- package/ButtonProbe.cpp
       - name: Select the dedicated unixnu partition
         run: |
           set -eu
