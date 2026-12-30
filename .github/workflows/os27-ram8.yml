@@ -1,5 +1,5 @@
-name: sheng macOS 27.3 upstream
-run-name: "UniXNU sheng macOS 27.3 26C5035r | #84 + verified auth 415 | unixnu partition"
+name: sheng macOS 27.3 isolated Setup Assistant trial
+run-name: "UniXNU sheng macOS 27.3 26C5035r | #85 + native first user (isolated Data only) | unixnu partition"
 
 on:
   workflow_dispatch:
@@ -119,6 +119,13 @@ jobs:
           test "$(git -C UniXNU diff --ignore-submodules=all --name-only)" = scripts/build-boot-runtime.py
           git -C UniXNU/drivers/AppleKeyStoreState diff --check
           git -C UniXNU diff --check -- scripts/build-boot-runtime.py
+      - name: Test native account setup on the pinned sources
+        run: |
+          set -eu
+          python3 -B auth-workflow/auth415/test_enroll_current.py
+          python3 -B auth-workflow/auth415/test_native_setup.py device/board.toml UniXNU/scripts
+          python3 auth-workflow/auth415/native_setup.py prepare device/board.toml "$WORK_DIR"
+          git -C device diff --check -- board.toml
       - name: select Xcode
         run: |
           XCODE_DEV=""
@@ -203,13 +210,13 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          export UNIXNU_LAB_PASSWORD="$(openssl rand -hex 8)"
-          echo "::add-mask::$UNIXNU_LAB_PASSWORD"
-          printf '%s\n' "$UNIXNU_LAB_PASSWORD" > "$RUNNER_TEMP/initial-password.txt"
+          unset UNIXNU_LAB_USER UNIXNU_LAB_PASSWORD
           scripts/package.sh --os macos --page-size 16k --ram 16gb --gpu-backend native --init-data \
             --unixnu "$GITHUB_WORKSPACE/UniXNU" --uefi "$GITHUB_WORKSPACE/uefi-sheng" \
             --local-module "soc:sm8550=$GITHUB_WORKSPACE/UniXNU-sm8550-common"
 
+      - name: Verify effective native enrollment profile
+        run: python3 auth-workflow/auth415/native_setup.py verify device/board.toml "$WORK_DIR"
       - name: Collect outputs for local packaging
         run: |
           set -eu
@@ -223,7 +230,6 @@ jobs:
           fw = Path('uefi-sheng') / board['firmware']['fd'].format(target='DEBUG')
           files = {
               'generic-boot.img': work / 'boot/boot.img',
-              'initial-password.txt': Path(os.environ['RUNNER_TEMP']) / 'initial-password.txt',
               'data.dbr': work / 'runtime/data.dbr',
               'payload.img': work / 'payload/payload.img',
               'author-boot-report.json': work / 'boot/boot.json',
@@ -242,14 +248,14 @@ jobs:
                       workflow_commit=os.environ['GITHUB_SHA'], partition='unixnu',
                       sources={repo:git(repo,'rev-parse','HEAD') for repo in repos},
                       changed_lines=git(repos[-1], 'diff', '-U0', '--', 'RootLayout.h'),
-                      generic=False)
+                      enrollment='setup-assistant', isolated_fresh_data_only=True, generic=False)
           (target/'handoff.json').write_text(json.dumps(info, indent=2)+'\n')
           PY
           set -euo pipefail
           tar -C generic -cf - . | zstd -q -T0 -1 | ./age/age -R recipient.txt -o macos-sheng.tar.zst.age
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos27-unixnu-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-macos27-fresh-setup-only-${{ github.run_id }}-${{ github.run_attempt }}
           path: macos-sheng.tar.zst.age
           retention-days: 1
           if-no-files-found: error

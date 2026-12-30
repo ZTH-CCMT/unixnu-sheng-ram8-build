@@ -1,0 +1,92 @@
+"""Exercise native account handoff using synthetic status/authorization commands only."""
+import os
+from pathlib import Path
+import subprocess
+import unittest
+
+SH = Path(os.environ["ProgramFiles"])/"Git/bin/bash.exe" if os.name=="nt" else Path("/bin/bash")
+BODY = Path(__file__).with_name("enroll-current.sh").read_text(encoding="utf-8")
+FAKE = r"""
+uname() { echo Darwin; }
+stat() { if [ "$scenario" = inactive ]; then echo other; else echo testA; fi; }
+id() {
+    case "$1:${2-}" in
+        -u:) echo 501;;
+        -un:) echo testA;;
+        -G:testA) echo '20 80';;
+        -G:testB) if [ "$scenario" = notadmin ]; then echo '20'; else echo '20 80'; fi;;
+        *) return 9;;
+    esac
+}
+dscl() {
+    case "$*" in
+        '. -read /Users/testA UniqueID') echo 'UniqueID: 501';;
+        '. -list /Users UniqueID') printf 'testA 501\ntestB 502\n';;
+        *) return 9;;
+    esac
+}
+sysadminctl() {
+    if [ "$1" = -secureTokenStatus ]; then
+        result=DISABLED
+        case "$2" in
+          testB)
+            case "$scenario" in
+              none) ;;
+              denied) return 1;;
+              *) result=ENABLED;;
+            esac;;
+          testA)
+            case "$scenario:$applied" in
+                ok:yes|already:*|partial:yes) result=ENABLED;;
+                unreadable:yes) return 1;;
+                malformed:*) echo unsupported; return;;
+            esac;;
+          *) return 9;;
+        esac
+        echo "Secure token is $result for user $2" >&2
+        return 0
+    fi
+    if [ "$*" != 'interactive -secureTokenOn testA -password -' ]; then
+        echo 'Unexpected request' >&2
+        exit 99
+    fi
+    echo 'native-call'
+    applied=yes
+    case "$scenario" in cancel|partial) return 1;; esac
+    return 0
+}
+applied=no
+"""
+
+
+class Enrollment(unittest.TestCase):
+    def exercise(self, name, code, calls, cli=('--grant-current',), tty=True):
+        guard = '[ -t 0 ] && [ -t 1 ]'
+        self.assertEqual(BODY.count(guard), 1)
+        script = BODY.replace(guard, ':') if tty else BODY
+        result = subprocess.run([str(SH), '--noprofile','--norc','--posix','-c',
+                                 FAKE + '\nscenario=' + name + '\n' + script, 'test', *cli],
+                                capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+        self.assertEqual(result.returncode, code, result.stderr+result.stdout)
+        self.assertEqual(result.stdout.count(b'native-call'), calls, result.stderr+result.stdout)
+        self.assertNotIn(b'testA', result.stdout+result.stderr)
+        self.assertNotIn(b'testB', result.stdout+result.stderr)
+
+    def test_native_flow(self):
+        for name, rc, calls in [('ok',0,1),('none',4,0),('denied',3,0),('notadmin',4,0),
+                                ('malformed',3,0),('inactive',2,0),('already',0,0),('cancel',6,1),
+                                ('nochange',6,1),('unreadable',7,1),('partial',5,1)]:
+            with self.subTest(name=name):
+                self.exercise(name, rc, calls)
+
+    def test_read_only_without_flag(self):
+        self.exercise('ok',0,0,cli=())
+
+    def test_no_tty(self):
+        self.exercise('ok',2,0,tty=False)
+
+    def test_no_target_override(self):
+        self.exercise('ok',2,0,cli=('--grant-current','testB'))
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

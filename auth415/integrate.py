@@ -3,6 +3,7 @@
 """Integrate only the verified FV provider for macOS, pinned to the tested upstream revision."""
 from pathlib import Path
 import argparse
+import assets
 import subprocess
 
 AKS = '25b0619fcd700be9e3d0289c7a6b7404a6f69df5'
@@ -127,8 +128,17 @@ public:
 def runtime(code):
     name = 'org.unixnu.securetoken-disable.plist'
     before = "            (jobs / '"+name+"').write_bytes(\n                plistlib.dumps(securetoken_disable_job(), fmt=plistlib.FMT_XML))\n"
-    after = '            # Auth415: let OpenDirectory manage tokens. Never edit existing users here.\n'
+    # Replace the file on Data, since omission in a later add-on leaves a stale job.
+    after = ("            (jobs / " + repr(name) + ").write_bytes(" + repr(assets.receipt()) + ")\n")
     out = once(code,before,after)
+    insert = "            directories = ['Library/LaunchDaemons', jobs]\n"
+    app = ("            account = work / 'account-helper'\n"
+           "            account.mkdir()\n"
+           "            cli = account / " + repr(assets.COMMAND) + "\n"
+           "            cli.write_bytes(" + repr(assets.desktop_command()) + ")\n"
+           "            cli.chmod(0o755)\n"
+           "            directories += ['Applications', account]\n")
+    out = once(out,insert,insert+app)
     compile(out,'build-boot-runtime.py','exec')
     return out
 
@@ -144,7 +154,7 @@ def main():
     jobs = runtime(seed.read_text())
     driver.write_text(patched)
     seed.write_text(jobs)
-    print('Patched macOS verified FV handling and retired the token-disable launch job only.')
+    print('Patched macOS verified FV handling and retired the previous disable job on Data. Account helper is manual only.')
 
 if __name__ == '__main__':
     main()
