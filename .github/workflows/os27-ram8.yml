@@ -1,5 +1,5 @@
 name: sheng macOS 27.3 upstream
-run-name: "UniXNU sheng macOS 27.3 26C5035r | #79 + PR 373 | unixnu partition"
+run-name: "UniXNU sheng macOS 27.3 26C5035r | #84 + verified auth 415 | unixnu partition"
 
 on:
   workflow_dispatch:
@@ -97,6 +97,28 @@ jobs:
           print(git(ufs, 'diff', '-U0'))
           PY
 
+      - uses: actions/checkout@v4
+        with:
+          path: auth-workflow
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yzddmr6/onepluspad-2pro-macos
+          ref: ff9e80ece9b85e86cb12888af9e7ecc09c7735e5
+          path: verified-fv
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /drivers/common/platform/KeyStoreStandIn.cpp
+            /LICENSE
+      - name: Integrate verified software authentication on top of build 84
+        run: |
+          set -eu
+          python3 auth-workflow/auth415/integrate.py UniXNU verified-fv
+          test "$(git -C UniXNU/drivers/AppleKeyStoreState diff --name-only)" = NativeKeyStoreEvents.cpp
+          test "$(git -C UniXNU diff --ignore-submodules=all --name-only)" = scripts/build-boot-runtime.py
+          git -C UniXNU/drivers/AppleKeyStoreState diff --check
+          git -C UniXNU diff --check -- scripts/build-boot-runtime.py
       - name: select Xcode
         run: |
           XCODE_DEV=""
