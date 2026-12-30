@@ -52,19 +52,20 @@ def check_pair(chunks,pair):
         if actual!=role or len(group)!=16 or not any(group):raise ValueError('invalid volume role or group')
         groups.add(group)
     if len(groups)!=1: raise ValueError('volumes in different APFS groups')
+    return groups.pop()
 
 
 def query(*args):
     return plistlib.loads(subprocess.check_output(args, timeout=60))
 
 
-def lab(core, grouped):
+def lab(core, grouped, from_base=False):
     if sys.platform != 'darwin' or os.environ.get('GITHUB_ACTIONS') != 'true':
         raise RuntimeError('run on the disposable macOS builder only')
     helpers = runpy.run_path(str(core / 'scripts/seed-data-grow.py'))
-    with tempfile.TemporaryDirectory(prefix='apfs-lab-') as folder:
+    with tempfile.TemporaryDirectory(prefix='new-macos-data-lab-') as folder:
         raw = Path(folder) / 'private.cdr'
-        subprocess.run(['hdiutil','create','-size',('4g' if grouped else '512m'),'-layout','NONE','-fs','APFS',
+        subprocess.run(['hdiutil','create','-size',('4g' if grouped and not from_base else '512m'),'-layout','NONE','-fs','APFS',
                         '-volname','Data','-type','UDTO',raw], check=True, timeout=90)
         def identity():
             with raw.open('rb') as f:
@@ -75,6 +76,12 @@ def lab(core, grouped):
                 pages = iter(lambda: f.read(2**20), b'')
                 return str(uuid.UUID(bytes=header[72:88])), seed_info(enumerate(pages))
         nx, (vol, _) = identity()
+        if from_base:
+            from lab_growth import grow, expand, check_config
+            raw = grow(core, helpers['packed_ramdisk'], raw)
+            if identity() != (nx,(vol,64)):
+                raise ValueError('growth changed identities or did not assign Data')
+            print('PASS original #90 growth code: 512 MiB -> 4 GiB; Data and container retained')
         if grouped:
             with raw.open('rb') as hdr:
                 check_capacity(hdr.read(4096))
@@ -133,9 +140,8 @@ def lab(core, grouped):
             subprocess.run(['hdiutil','detach',store], check=True, timeout=60)
 
         with raw.open('rb') as image:
-            check_pair(iter(lambda: image.read(2**20),b''),pair)
+            group = check_pair(iter(lambda: image.read(2**20),b''),pair)
         print('PASS detached scratch disk only: same nonempty APFS group on System and Data. No boot/login test.')
-
 
         packed = Path(folder) / 'lab.dbr'
         helpers['packed_ramdisk'].pack(raw,packed)
@@ -154,6 +160,32 @@ def lab(core, grouped):
             raise ValueError('the packed lab image selected the wrong volume')
         print('PASS packed group resolves to the original Data identity only in explicit grouped mode')
 
+        if not from_base:
+            return
+
+        from unixnu import runtime
+        check_config(core, runtime, packed, ids)
+        restored = Path(folder) / 'restored.raw'
+        expand(helpers['packed_ramdisk'], packed, restored, raw.stat().st_size)
+        attached = query('hdiutil','attach','-imagekey','diskimage-class=CRawDiskImage',
+                         '-readonly','-nomount','-nobrowse','-plist',str(restored))
+        store, ref = helpers['attached_devices'](attached)
+        try:
+            container = helpers['wait_for_container'](store,nx,reference=ref)
+            def inventory(rows):
+                if len(rows)!=5 or any(len(row['Roles']) != 1 for row in rows):
+                    raise ValueError('expected five distinct volumes')
+                return {(row['Roles'][0], uuid.UUID(row['APFSVolumeUUID'])) for row in rows}
+            if inventory(volumes()) != inventory(result):
+                raise ValueError('restored volume identities differ')
+            listing = subprocess.check_output(['diskutil','apfs','listVolumeGroups',container],
+                                               text=True,timeout=45)
+            if str(uuid.UUID(bytes=group)) not in listing.lower():
+                raise ValueError('diskutil did not publish the recorded group on the restored disk')
+            print('PASS macOS recognized all five identities and the original group after read-only restore')
+        finally:
+            subprocess.run(['hdiutil','detach',store], check=True, timeout=60)
+
 
 if __name__ == '__main__':
-    lab(Path(sys.argv[1]).resolve(), '--grouped' in sys.argv[2:])
+    lab(Path(sys.argv[1]).resolve(), '--grouped' in sys.argv[2:], '--from-base' in sys.argv[2:])

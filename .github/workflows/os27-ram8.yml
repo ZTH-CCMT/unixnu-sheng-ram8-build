@@ -1,5 +1,5 @@
 name: sheng macOS APFS layout lab
-run-name: "APFS lab | five-volume pack and readback | no device image"
+run-name: "APFS lab | grow, bind and restore | no device image"
 on:
   push:
     branches: [sheng-macos27-apfs-lab]
@@ -29,5 +29,5 @@ jobs:
         run: git -C UniXNU submodule update --init --depth 1 -- drivers/DarwinBoot
       - name: Apply opt-in reader to the pinned lab checkout only
         run: git -C UniXNU apply "$GITHUB_WORKSPACE/auth415/binding-lab-only.patch"
-      - name: Create five volumes, detach, pack, and check the Data identity
-        run: python3 -B -u auth415/volume_lab.py UniXNU --grouped
+      - name: Grow from a single slot, group, bind a scratch config and reattach the restored disk
+        run: python3 -B -u auth415/volume_lab.py UniXNU --grouped --from-base

@@ -51,3 +51,11 @@
 +    if lab_pair is not None:
 +        return _read_lab_pair(extents, lab_pair)
      identities = set()
+@@ -35,5 +78,5 @@
+
+-def bind_seed(ctx, seed, kernel_build=False):
++def bind_seed(ctx, seed, kernel_build=False, *, lab_pair=None):
+     """Bind the compiled Data UUID to the selected installation seed."""
+-    identity = seed_uuid(ctx.tree, seed)
++    identity = seed_uuid(ctx.tree, seed, lab_pair=lab_pair)
+     config = ctx.need_config()
