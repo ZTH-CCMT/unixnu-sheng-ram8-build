@@ -1,6 +1,7 @@
 """Single-boot sheng trial only. Pair routing must be ready before the first IOMedia."""
 from pathlib import Path
 import argparse, shutil
+import firmlinks
 HERE=Path(__file__).resolve().parent
 
 def once(s,a,b):
@@ -120,7 +121,8 @@ def apply(core,dev,local=False):
     if 'static const char wanted[] = "unixnu";' not in (u/'RootLayout.h').read_text():
         raise RuntimeError('wrong board target')
     files=[(u/'NativeUfs.cpp',ufs),(r/'NativeRamBlock.cpp',ram),
-           (dev/'package/SourceStorage.cpp',storage),(core/VOLUME,native_view)]
+           (dev/'package/SourceStorage.cpp',storage),(core/VOLUME,native_view),
+           (core/firmlinks.OWNER,firmlinks.adapt),(core/firmlinks.RO,firmlinks.pass_mount)]
     if not local:
         files.append((core/'scripts/unixnu/runtime.py',runtime))
     edits=[(path,edit(path.read_text())) for path,edit in files]

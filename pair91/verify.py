@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory() as td:
     subprocess.run(['mcopy','-i',str(image),'::/EFI/UniXNU/Payloads/scratch-data.img',str(payload)],check=True)
     need(payload.read_bytes()==target.read_bytes(),'kernel and payload do not match')
 kernel=(w/'kernel/kernel.macho').read_bytes()
-for marker in [b'Pair91 prepared: bound OS',b'Pair91 matched fresh Data']:
+for marker in [b'Pair91 prepared: bound OS', b'Pair91 matched fresh Data',
+               b'Pair91 link path=', b'Pair91 links existing=']:
     need(marker in kernel,'storage code missing from kernel')
 print('PASS paired boot payload, matching Data, exclusive runtime disk and native volume view')

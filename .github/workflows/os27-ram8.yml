@@ -1,5 +1,5 @@
 name: sheng macOS 27.3 paired boot V91
-run-name: "UniXNU sheng macOS 27.3 26C5035r | V91 paired disk | volatile Data | ordinary Boot | unixnu partition"
+run-name: "UniXNU sheng macOS 27.3 26C5035r | V91 paired disk + firmlink fix | volatile Data | ordinary Boot | unixnu partition"
 
 on:
   workflow_dispatch:
@@ -181,6 +181,7 @@ jobs:
           test "$rc" = 1
           grep -q 'all.b==ref' "$RUNNER_TEMP/negative-report"
           python3 -B "$p/apply.py" UniXNU device
+          python3 -B "$p/test_firmlinks.py" UniXNU/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
           git -C device/drivers/ShengUfs diff --check
           git -C UniXNU/drivers/RamBlock diff --check
           git -C device diff --check -- package/SourceStorage.cpp
