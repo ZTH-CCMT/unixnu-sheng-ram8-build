@@ -24,7 +24,11 @@ dscl() {
         '. -read /Users/testA GeneratedUID')
             if [ "$scenario" = invalidguid ]; then echo 'GeneratedUID: bad'; return; fi
             echo 'GeneratedUID: A0000000-0000-4000-8000-0000000000AF';;
-        '. -read /Users/testA AuthenticationAuthority') echo 'AuthenticationAuthority: ;ShadowHash; ;DisabledTags;SecureToken';;
+        '. -read /Users/testA AuthenticationAuthority') case "$scenario" in
+            none|blocked) echo 'AuthenticationAuthority: ;ShadowHash; ;DisabledTags;SecureToken';;
+            fresh|diskonly) echo 'AuthenticationAuthority: ;ShadowHash;';;
+            *) echo 'AuthenticationAuthority: ;ShadowHash; ;SecureToken;';;
+            esac;;
         '. -list /Users UniqueID') printf 'testA 501\ntestB 502\n';;
         *) return 9;;
     esac
@@ -33,7 +37,11 @@ diskutil() {
     [ "$*" = 'apfs listUsers /System/Volumes/Data' ] || return 9
     case "$scenario" in
       listfailed) return 1;;
-      empty) echo 'Cryptographic users for disk4s6 (0 found)'; return 0;;
+      singular) echo 'Cryptographic user for disk4s6 (1 found)';;
+      duplicate) echo 'Cryptographic users for disk4s6 (2 found)'
+                 echo '+-- A0000000-0000-4000-8000-0000000000AF'
+                 echo '    Type: Personal Recovery User';;
+      fresh|empty) echo 'Cryptographic users for disk4s6 (0 found)'; return 0;;
       broken) echo 'Unknown result'; return 0;;
       truncated) echo 'Cryptographic users for disk4s6 (2 found)';;
       *) echo 'Cryptographic users for disk4s6 (1 found)';;
@@ -50,13 +58,15 @@ sysadminctl() {
         case "$2" in
           testB)
             case "$scenario" in
-              none) ;;
+              fresh|none) ;;
               denied) return 1;;
               *) result=ENABLED;;
             esac;;
           testA)
             case "$scenario:$applied" in
-                ok:yes|already:*|partial:yes|invalidguid:yes|otherguid:yes|empty:yes|recovery:yes|listfailed:yes|broken:yes|truncated:yes) result=ENABLED;;
+                singular:yes|duplicate:yes|blocked:yes|diskonly:yes|ok:yes|already:*|partial:yes|invalidguid:yes|otherguid:yes|empty:yes|recovery:yes|listfailed:yes|broken:yes|truncated:yes) result=ENABLED;;
+                wrongname:*) echo 'Secure token is ENABLED for user testAextra'; return;;
+                conflict:*) echo 'Secure token is ENABLED for user testA';;
                 unreadable:yes) return 1;;
                 malformed:*) echo unsupported; return;;
             esac;;
@@ -83,9 +93,9 @@ class Enrollment(unittest.TestCase):
         guard = '[ -t 0 ] && [ -t 1 ]'
         self.assertEqual(BODY.count(guard), 1)
         script = BODY.replace(guard, ':') if tty else BODY
-        result = subprocess.run([str(SH), '--noprofile','--norc','--posix','-c',
-                                 FAKE + '\nscenario=' + name + '\n' + script, 'test', *cli],
-                                capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+        result = subprocess.run([str(SH), '--noprofile','--norc','--posix','-s','--', *cli],
+                                input=(FAKE+'\nscenario='+name+'\n'+script).encode('utf8'),
+                                capture_output=True, timeout=10)
         self.assertEqual(result.returncode, code, result.stderr+result.stdout)
         self.assertEqual(result.stdout.count(b'native-call'), calls, result.stderr+result.stdout)
         self.assertNotIn(b'testA', result.stdout+result.stderr)
@@ -113,6 +123,12 @@ class Enrollment(unittest.TestCase):
                                 ('nochange',6,1),('unreadable',7,1),('partial',5,1)]:
             with self.subTest(name=name):
                 self.exercise(name, rc, calls)
+
+    def test_cross_check(self):
+        for name, rc, calls in [('singular',0,1),('duplicate',8,1),('diskonly',8,1),
+                                ('blocked',8,1),('fresh',9,0),('wrongname',3,0),('conflict',3,0)]:
+            with self.subTest(name=name):
+                self.exercise(name,rc,calls)
 
     def test_read_only_without_flag(self):
         self.exercise('ok',0,0,cli=())

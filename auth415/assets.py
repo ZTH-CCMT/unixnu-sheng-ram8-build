@@ -28,6 +28,10 @@ fi"""
     if result.count(hook) != 1:
         raise ValueError("unexpected result handler")
     return result.replace(hook, '''stop() {
+    if [ "$1" = 9 ]; then
+        /usr/bin/osascript -e 'on run argv' -e 'display dialog (item 1 of argv) buttons {"退出", "打开用户与群组"} default button "退出" with title "UniXNU Account"' -e 'end run' "$2" 2>/dev/null | /usr/bin/grep -q '打开用户与群组' && /usr/bin/open 'x-apple.systempreferences:com.apple.Users-Groups-Settings.extension'
+        exit 9
+    fi
     /usr/bin/osascript -e 'on run argv' -e 'display dialog (item 1 of argv) buttons {"好"} default button 1 with title "UniXNU Account"' -e 'end run' "$2" >/dev/null 2>&1 || :
    ''').encode('utf-8')
 
