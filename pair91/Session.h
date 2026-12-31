@@ -1,7 +1,7 @@
-// sheng 26C5035r paired System and fresh, volatile Data. Built only for this profile.
+// sheng 26C5035r. Persistent System/Data changes in the isolated unixnu window.
 #pragma once
 #include <IOKit/IODeviceTreeSupport.h>
-#include "PairVolatile.h"
+#include "PairPersistent.h"
 #include "PairBuild.h"
 extern "C" { extern unsigned long gPhysBase, gPhysSize; }
 struct PairAllocator {
@@ -9,10 +9,22 @@ struct PairAllocator {
     void drop(void *p,uint64_t n) { IOFree(p,static_cast<vm_size_t>(n)); }
 };
 
-// No code path to native_ufs_store_* in this object.
+static_assert(kPairTotalBytes==pair102::Pages*4096, "APFS and store geometry differ");
+struct PairMedia {
+    bool read(uint64_t pos,uint32_t n,void *dst) {
+        return native_ufs_store_read(pos,n,dst)!=0;
+    }
+    bool write(uint64_t pos,uint32_t n,const void *src) {
+        return native_ufs_store_write(pos,n,src)!=0;
+    }
+    bool sync() { return native_ufs_store_sync()!=0; }
+};
 struct PairSession {
     PairAllocator alloc;
-    PairVolatile<PairAllocator> writes;
+    PairPersistent writes;
+    PairMedia media;
+    uint8_t *bits=nullptr;
+    uint64_t mapBytes=0;
     LabExtent *index=nullptr;
     uint8_t *seed=nullptr;
     IOLock *gate=nullptr;
@@ -54,14 +66,43 @@ struct PairSession {
         const uint8_t *super=seed+index[0].cursor;
         if (memcmp(super+32,"NXSB",4) || ramU32(super+36)!=4096 ||
             ramU64(super+40)!=kPairTotalBytes/4096 || !ramU64(super+16)) return false;
-        if (!writes.init(alloc,kPairTotalBytes,768ull<<20)) return false;
+        uint32_t reset=0;
+        if (!PE_parse_boot_argn("data-reset",&reset,sizeof(reset))) reset=0;
+        uint64_t first=0;
+        const char *why="GPT changed or wrong mode";
+        if (reset>1 || native_ufs_store_mode()!=2 || native_ufs_store_gpt_check()!=0 ||
+            !native_ufs_store_open(persist::windowBlocks(pair102::Pages),&first,&why)) {
+            IOLog("Pair102 store refused: %s\n",why?why:"unknown");
+            return false;
+        }
+        mapBytes=persist::bitmapBlocks(pair102::Pages)*4096;
+        bits=static_cast<uint8_t *>(alloc.zero(mapBytes));
+        uint8_t *header=static_cast<uint8_t *>(alloc.zero(4096));
+        bool ready=writes.attach(media,pair102::Pages,kPairBaseBytes/4096,
+            kPairChanges,sizeof(kPairChanges),kPairDigest,bits,header,reset==1);
+        if (header) alloc.drop(header,4096);
+        if (!ready || native_ufs_store_gpt_check()!=0) {
+            IOLog("Pair102 attach failed: %s\n",ready?"gpt-changed":writes.reason);
+            return false;
+        }
         active=true;
-        IOLog("Pair91 prepared: bound OS, fresh Data, RAM writes only\n");
+        IOLog("Pair102 ready: %s pages=%llu present=%llu first=%llu\n",
+            writes.fresh?"fresh":"resumed",(unsigned long long)pair102::Pages,
+            (unsigned long long)writes.ov.present,(unsigned long long)first);
         return true;
+    }
+    bool flush() {
+        IOLockLock(gate);
+        bool ok=writes.sync(media);
+        const char *why=writes.reason;
+        IOLockUnlock(gate);
+        if (!ok) IOLog("Pair102 sync failed: %s\n",why);
+        return ok;
     }
     void release () {
         active=false;
-        writes.clear(alloc);
+        if (bits) alloc.drop(bits,mapBytes);
+        bits=nullptr;
         if (seed) alloc.drop(seed,kPairSeedBytes);
         if (index) alloc.drop(index,kPairRunCount*sizeof(*index));
         if (gate) IOLockFree(gate);
@@ -91,13 +132,14 @@ struct PairSession {
         disk.basePages=kPairBaseBytes/4096; disk.packed=seed; disk.runs=index;
         uint64_t done=0;
         IOLockLock(gate);
-        bool ok=writes.transfer(alloc,disk,ops,kPairChanges,sizeof(kPairChanges),
+        bool ok=writes.transfer(media,disk,ops,kPairChanges,sizeof(kPairChanges),
             writing,block*512,count*512,stage,kDataMax/4096,done);
+        const char *reason=writes.reason;
         IOLockUnlock(gate);
         IOReturn status=source.result;
         if (!ok && status==kIOReturnSuccess) status=kIOReturnIOError;
-        if (!ok) IOLog("Pair91 request rejected: %s block=%llu count=%llu status=0x%x\n",
-                writing?"write":"read",(unsigned long long)block,(unsigned long long)count,status);
+        if (!ok) IOLog("Pair102 request failed: %s %s block=%llu count=%llu done=%llu status=0x%x\n",reason,
+                writing?"write":"read",(unsigned long long)block,(unsigned long long)count,(unsigned long long)done,status);
         return {status,done};
     }
 };

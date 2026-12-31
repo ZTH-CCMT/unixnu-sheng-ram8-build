@@ -33,6 +33,28 @@ def native_view(s):
     return s[:begin]+part+s[end:]
 
 def ufs(s):
+    # Keep the transport checks and the relative store APIs. Only this
+    # dedicated profile selects a different, bounded window.
+    loc=s.index('// ---- Persistent Data store window')
+    a=s.index('namespace {',loc)
+    s=s[:loc]+'#include "PairWindow.h"\n// Dedicated unixnu store. PairWindow.h defines the separate legacy reservation.\n'+s[a:]
+    i=s.index('  if (!storeMode ()) reason = "off";')
+    j=s.index('  if (why) *why = reason;',i)
+    s=s[:i]+'''  uint64_t first = 0;
+  if (storeMode () != 2) reason = "pair requires data-persist=2";
+  else if (!gStoreGeometry.valid || !gHost.ready || gStoreRegionBlocks) reason = "no exclusive window";
+  else if (!pair102::window(gStoreGeometry.first,gStoreGeometry.last,gStoreGeometry.imageBytes,
+                            reserveBlocks(),blocks,first)) reason = "incompatible unixnu layout";
+  else if (!hostStoreOpen(first,blocks)) reason = "host window refused";
+  else {
+    gStoreRegionFirst=first;
+    gStoreRegionBlocks=blocks;
+    if (firstLba) *firstLba=first;
+    ok=1;
+  }
+'''+s[j:]
+    s=once(s,'const_cast<char *> ("UFS LUN 0 userdata window, read-only")',
+           'const_cast<char *>(pair.active ? "unixnu persistent paired volume" : "unixnu read-only system")')
     s=once(s,'class NativeUfsBlock : public IOBlockStorageDevice {',
            '#include "Session.h"\nclass NativeUfsBlock : public IOBlockStorageDevice {\n'
            '  PairSession pair;\n'
@@ -46,7 +68,7 @@ def ufs(s):
     s=once(s,'doSynchronizeCache () override { return online ? kIOReturnSuccess : kIOReturnNotReady; }',
            '''doSynchronizeCache () override {
     if (!online) return kIOReturnNotReady;
-    if (pair.active) { IOLockLock(pair.gate); IOLockUnlock(pair.gate); }
+    if (pair.active && !pair.flush()) return kIOReturnIOError;
     return kIOReturnSuccess;
   }''')
     s=once(s,'  return configureVerification ();','''  if (!configureVerification ()) return false;
@@ -130,9 +152,10 @@ def apply(core,dev,local=False):
         if path.suffix=='.py':compile(s,str(path),'exec')
     for path,s in edits:
         path.write_text(s,encoding='utf8',newline='\n')
-    for path in [r/'SparseDisk.h',HERE/'Session.h',HERE/'PairedSeed.h',HERE/'PairVolatile.h']:
+    for path in [r/'SparseDisk.h',HERE/'Session.h',HERE/'PairedSeed.h',HERE/'PairPolicy.h',
+                 r/'PersistOverlay.h',HERE/'PairWindow.h',HERE/'PairPersistent.h']:
         shutil.copyfile(path,u/path.name)
-    print('Installed sheng paired provider, single publication, no persistent Data writes.')
+    print('Installed sheng paired provider, single publication, bounded persistent Data on unixnu.')
 
 if __name__=='__main__':
     arg=argparse.ArgumentParser()

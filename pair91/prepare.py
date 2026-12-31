@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib, importlib.util, json, os, runpy, sys, tempfile, uuid, struct
 from system_data_lab import (require, clone, read_nx, attached, mounted, query,
-                             verify_system, SOURCE_BYTES, TARGET, ROLES)
+                             verify_system, SOURCE_BYTES, TEMPLATE_BYTES, TARGET, ROLES)
 
 def layout_tool(community):
     path = community/'image/apfs-tools/scripts/apfs-add-volumes.py'
@@ -13,7 +13,7 @@ def layout_tool(community):
 
 def writable(t, original):
     # Only space known to be free in the immutable System, the new allocation
-    # region and the container's existing transaction rings may accept RAM writes.
+    # region and the container's existing transaction rings may accept persistent changes.
     class Raw:
         def read(self, ids):
             result={}
@@ -103,7 +103,7 @@ def build(core,device,source,seed,identity,out,community):
             with mounted(tmp,dev,True) as v:
                 verify_system(v)
         standalone=tmp/'standalone.raw'
-        expand(codec,seed,standalone,TARGET)
+        expand(codec,seed,standalone,TEMPLATE_BYTES)
         copy=tmp/'clone.raw'
         clone(source,copy)
         ids=community_lab.add_group(community,core,tmp,standalone,copy,sid)
@@ -131,8 +131,8 @@ def build(core,device,source,seed,identity,out,community):
         new.write_bytes(packet)
         (out/'paired.json').write_text(json.dumps(dict(roles=sorted(ids),base_bytes=SOURCE_BYTES,
             data_uuid=identity,system_uuid=str(sid).upper(),logical_bytes=TARGET,
-            original_read_only=True,volatile=True,overlay_bytes=len(packet)),indent=2))
-        print('PASS Pair91 real macOS remount before kernel build. RAM overlay only.',flush=True)
+            original_read_only=True,volatile=False,store_offset_bytes=24<<30,overlay_bytes=len(packet)),indent=2))
+        print('PASS Pair91 real macOS remount before kernel build. Persistent paired UFS profile.',flush=True)
         return new
 
 if __name__=='__main__':

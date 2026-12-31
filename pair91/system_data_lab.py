@@ -5,7 +5,8 @@ import os, plistlib, re, subprocess, tempfile, uuid
 
 BUILD = '26C5035r'
 SOURCE_BYTES = 14493417472
-TARGET = 210 << 30
+TEMPLATE_BYTES = 210 << 30  # pinned stock account template, never written to the tablet
+TARGET = 80 << 30  # final grouped container, matches PairWindow.h
 ROLES = {'System','Data','Preboot','VM','Recovery'}
 
 
