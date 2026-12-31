@@ -32,9 +32,19 @@ fi"""
    ''').encode('utf-8')
 
 
+TRACE = 'UniXNU Token Trace.command'
+
+
+def trace_command():
+    return Path(__file__).with_name('TokenTrace.command').read_bytes()
+
+
 def build(folder):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / JOB).write_bytes(receipt())
+    trace = folder / TRACE
+    trace.write_bytes(trace_command())
+    trace.chmod(0o755)
     cli = folder / COMMAND
     cli.write_bytes(desktop_command())
     cli.chmod(0o755)

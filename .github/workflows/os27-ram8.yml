@@ -1,17 +1,17 @@
-name: sheng macOS 27.3 paired UFS V102
-run-name: "UniXNU sheng macOS 27.3 26C5035r | V102 persistent paired Data | 80 GiB on unixnu | isolated from legacy store"
+name: sheng macOS 27.3 Account and Data
+run-name: "UniXNU sheng macOS 27.3 26C5035r | ${{ github.ref_name }} | 80 GiB paired UFS + Token Trace"
 
 on:
   workflow_dispatch:
   push:
-    branches: [sheng-macos27-pair-ufs102]
+    branches: [sheng-26c5035r-c1-disk, sheng-26c5035r-c2-first, sheng-26c5035r-c3-approval, sheng-26c5035r-full]
 
 permissions:
   contents: read
 
 concurrency:
   group: upstream-macos27-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/sheng-macos27-pair-ufs102' }}
+  cancel-in-progress: false
 
 jobs:
   package:
@@ -130,6 +130,8 @@ jobs:
         run: |
           set -eu
           python3 -B auth-workflow/auth415/test_enroll_current.py
+          bash -n auth-workflow/auth415/TokenTrace.command
+          python3 -B auth-workflow/auth415/test_trace.py
           python3 -B auth-workflow/auth415/test_native_setup.py device/board.toml UniXNU/scripts
           python3 -B auth-workflow/auth415/test_seeded_setup.py device/board.toml UniXNU/scripts
           python3 -B auth-workflow/auth415/seeded_setup.py prepare device/board.toml UniXNU "$WORK_DIR"
@@ -297,11 +299,12 @@ jobs:
               return subprocess.check_output(['git','-C',path,*args],text=True).strip()
           repos = ['device','UniXNU','NativeMetal','uefi-sheng','UniXNU-sm8550-common','device/drivers/ShengUfs']
           info = dict(run_id=os.environ['GITHUB_RUN_ID'], attempt=os.environ['GITHUB_RUN_ATTEMPT'],
-                      workflow_commit=os.environ['GITHUB_SHA'], partition='unixnu',
+                      build_variant=os.environ['GITHUB_REF_NAME'], workflow_commit=os.environ['GITHUB_SHA'], partition='unixnu',
                       sources={repo:git(repo,'rev-parse','HEAD') for repo in repos},
                       changed_lines=git(repos[-1], 'diff', '-U0', '--', 'RootLayout.h'),
                       enrollment='seeded-admin-manual-login', auto_login=False, isolated_fresh_data_only=True, generic=False,
-                      existing_data_boot='same-seed-pair102', late_store_read=False,
+                      existing_data_boot='same-seed-pair102', late_store_read=True, late_store_create=False,
+                      token_trace='UniXNU Token Trace.command',
                       store_offset_gib=24, logical_gib=80, initialize_blank_only=True,
                       native_account_storage_view=True, fresh_data_role=64, grouped_install=True, volatile_trial=False)
           (target/'handoff.json').write_text(json.dumps(info, indent=2)+'\n')
@@ -310,7 +313,7 @@ jobs:
           tar -C generic -cf - . | zstd -q -T0 -1 | ./age/age -R recipient.txt -o macos-sheng.tar.zst.age
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos27-v102-ufs-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-macos27-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: macos-sheng.tar.zst.age
           retention-days: 1
           if-no-files-found: error

@@ -24,6 +24,7 @@ def fixture(board, events, patched):
 #include <thread>
 #include <vector>
 #define SHENG_HAVE_AKS_KEYBAG_FILE 1
+#define IOLog(...) ((void)0)
 #define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n",__LINE__,#x); return 1; } } while (0)
 using IOReturn = int;
 struct IOExternalMethodArguments {};

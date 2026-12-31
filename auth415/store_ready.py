@@ -48,6 +48,11 @@ LOAD = r"""static bool native_aks_keybag_try_load(bool existingOnly) {
             next = ready;
         }
     }
+    // Diagnostic categories only. Never print paths, file data or user identifiers.
+    static uint32_t reports = 0;
+    if (__atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) < 24u)
+        IOLog("UXToken store=1 source=%u error=%u next=%u\n",
+              (unsigned)existingOnly, (unsigned)err, (unsigned)next);
     native_aks_keybag_free_scratch(buf, kDual);
     __atomic_store_n(&state, next, __ATOMIC_RELEASE);
     return next == ready;

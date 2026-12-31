@@ -112,6 +112,8 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("plistlib.dumps(securetoken_disable_job()", src)
         self.assertIn(repr(assets.receipt()),src)
         self.assertIn(repr(assets.desktop_command()),src)
+        self.assertIn(repr(assets.trace_command()),src)
+        self.assertIn(assets.TRACE,src)
 
     def test_upgrade_replaces_older_job(self):
         # Model the board writer on Data: entries absent from the addon survive.

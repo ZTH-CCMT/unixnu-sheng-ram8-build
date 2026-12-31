@@ -118,6 +118,10 @@ public:
             rc = fvRequest(selector, args);
             // Only the operation and status may be recorded, never input fields.
             native_aks_call(selector, (int32_t)rc);
+            // Keep failure samples available even after heavy normal traffic.
+            static uint32_t successCount = 0, failureCount = 0;
+            if (__atomic_fetch_add(rc ? &failureCount : &successCount, 1u, __ATOMIC_RELAXED) < 24u)
+                IOLog("UXToken request=%u result=%u\\n", (unsigned)selector, (unsigned)rc);
             return rc;
         }
 #endif
@@ -137,6 +141,9 @@ def runtime(code):
            "            cli = account / " + repr(assets.COMMAND) + "\n"
            "            cli.write_bytes(" + repr(assets.desktop_command()) + ")\n"
            "            cli.chmod(0o755)\n"
+           "            trace = account / " + repr(assets.TRACE) + "\n"
+           "            trace.write_bytes(" + repr(assets.trace_command()) + ")\n"
+           "            trace.chmod(0o755)\n"
            "            directories += ['Applications', account]\n")
     out = once(out,insert,insert+app)
     compile(out,'build-boot-runtime.py','exec')
