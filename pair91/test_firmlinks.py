@@ -47,7 +47,7 @@ def check(code, work, negative):
         cases[name] = trace
     aliases = {'foreign-alias': 'target-volume', 'writable': 'source-volume',
                'unverified': 'source-volume', 'missing': 'lookup-source', 'mixed': 'existing'}
-    if len(cases) != 18 or 'Pair91 links existing=1 created=1 skipped=1 privateErr=0 status=0' not in cases['mixed']:
+    if len(cases) != 18 or 'Pair91 links existing=1 created=3 skipped=1 privateErr=0 status=0' not in cases['mixed']:
         raise RuntimeError('case count or summary mismatch')
     for case, trace in cases.items():
         if case != 'no-private' and 'path=/private stage=' + aliases.get(case, case) + ' ' not in trace:

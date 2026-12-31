@@ -11,21 +11,60 @@ def layout_tool(community):
     spec.loader.exec_module(t)
     return t
 
-def writable(t, original):
-    # Only space known to be free in the immutable System, the new allocation
-    # region and the container's existing transaction rings may accept persistent changes.
-    class Raw:
-        def read(self, ids):
-            result={}
-            for i in ids:
-                if not 0 <= i < SOURCE_BYTES//4096:
-                    raise ValueError('out of range original page')
-                original.seek(i*4096)
-                b=original.read(4096)
-                require(len(b)==4096,'short read')
-                result[i]=b
-            return result
-    tx=t.Transaction(Raw())
+class Blocks:
+    def __init__(self, f, limit):
+        self.f, self.limit = f, limit
+
+    def read(self, ids):
+        result = {}
+        for i in ids:
+            require(0 <= i < self.limit // 4096, 'invalid image page')
+            self.f.seek(i * 4096)
+            page = self.f.read(4096)
+            require(len(page) == 4096, 'short image read')
+            result[i] = page
+        return result
+
+
+def reconcile(t, old, replay, bits, pages):
+    # The paired transaction relocates these metadata objects. Only enable
+    # a COW page if the replay no longer references it AND marks it free.
+    (_, _, old_page, src), = old.volumes()
+    roles = {struct.unpack_from('<H', sb, t.APSB_ROLE)[0]: (pg, sb)
+             for _, _, pg, sb in replay.volumes()}
+    require(len(replay.volumes()) == 5 and set(roles) == {1, 4, 8, 16, 64}, 'wrong replay roles')
+    def field(sb, offset):
+        return bytes(sb[offset:offset + 16])
+    group = field(roles[1][1], t.APSB_GROUP)
+    require(field(src, t.APSB_UUID) == field(roles[1][1], t.APSB_UUID)
+            and any(group) and group == field(roles[64][1], t.APSB_GROUP), 'wrong paired System')
+    live = {pg for pg, _ in roles.values()} | {replay.omap_block, replay.leaf.block}
+    retired = {old_page, old.omap_block, old.leaf.block} - live
+    frontier, reclaimed = 0, []
+    for i, bitmap in enumerate(replay.bitmaps):
+        _, addr, count, free, _ = replay.chunk(i)
+        require(addr == frontier and addr % 8 == 0 and 0 < count <= 32768, 'invalid replay chunk')
+        frontier += count
+        empty = (~int.from_bytes(bitmap, 'little')) & ((1 << count) - 1)
+        require(bin(empty).count('1') == free, 'invalid replay allocation count')
+        if addr >= pages:
+            continue
+        end = min(frontier, pages)
+        allowed = int.from_bytes(bits[addr // 8:(end + 7) // 8], 'little')
+        extra = empty & ((1 << (end - addr)) - 1) & ~allowed
+        while extra:
+            pg = addr + (extra & -extra).bit_length() - 1
+            require(pg in retired, 'unexpected free page in protected System')
+            reclaimed.append(pg)
+            extra &= extra - 1
+    require(frontier == TARGET // 4096, 'replay capacity mismatch')
+    for pg in reclaimed:
+        bits[pg // 8] |= 1 << (pg % 8)
+    print('Pair91 retired metadata available through COW:', len(reclaimed), flush=True)
+
+
+def writable(t, original, final):
+    tx=t.Transaction(Blocks(original, SOURCE_BYTES))
     (_,_,_,sb),=tx.volumes()
     system=uuid.UUID(bytes=bytes(sb[t.APSB_UUID:t.APSB_UUID+16]))
     require(struct.unpack_from('<H',sb,t.APSB_ROLE)[0]==1 and system.int and
@@ -54,12 +93,13 @@ def writable(t, original):
     for start,end in output:
         for page in range(start,end):
             bits[page//8]|=1<<(page%8)
+    reconcile(t,tx,t.Transaction(final),bits,pages)
     return system,bits
 
-def make_header(path,packet,source,community,identity,expected_system):
+def make_header(path,packet,source,community,identity,expected_system,recovered):
     t=layout_tool(community)
-    with source.open('rb') as f:
-        system,ranges=writable(t,f)
+    with source.open('rb') as f, recovered.open('rb') as paired:
+        system,ranges=writable(t,f,Blocks(paired,TARGET))
     require(system==uuid.UUID(str(expected_system)) and uuid.UUID(str(identity)).int and
             system!=uuid.UUID(str(identity)), 'wrong identities')
     magic,ver,page,size,count=struct.unpack_from('<8sIIQQ',packet)
@@ -127,7 +167,7 @@ def build(core,device,source,seed,identity,out,community):
                     all(rows[r][0] in groups for r in ('Data','System')),'native group failed')
             with mounted(tmp,rows['System'][0],True) as v:
                 verify_system(v)
-        make_header(device/'drivers/ShengUfs/PairBuild.h',packet,source,community,identity,sid)
+        make_header(device/'drivers/ShengUfs/PairBuild.h',packet,source,community,identity,sid,recovered)
         new.write_bytes(packet)
         (out/'paired.json').write_text(json.dumps(dict(roles=sorted(ids),base_bytes=SOURCE_BYTES,
             data_uuid=identity,system_uuid=str(sid).upper(),logical_bytes=TARGET,
