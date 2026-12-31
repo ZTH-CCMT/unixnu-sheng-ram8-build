@@ -8,11 +8,13 @@ export PATH LC_ALL
 stop() { printf '%s\n' "$2"; exit "$1"; }
 secure_state() {
     report=$(sysadminctl -secureTokenStatus "$1" 2>&1) || { echo unknown; return; }
-    case "$report" in
-        *"is ENABLED for user $1"*) echo enabled;;
-        *"is DISABLED for user $1"*) echo disabled;;
-        *) echo unknown;;
-    esac
+    printf '%s\n' "$report" | awk -v me="$1" '
+    {sub(/[. \t\r]+$/,"")}
+    NF>=5 && $NF==me && $(NF-1)=="user" && $(NF-2)=="for" && $(NF-4)=="is" {
+        if ($(NF-3)=="ENABLED") on++
+        if ($(NF-3)=="DISABLED") off++
+    }
+    END{if(on==1&&!off) print "enabled";else if(off==1&&!on) print "disabled";else print "unknown"}'
 }
 admin() {
     groups=$(id -G "$1" 2>/dev/null) || return 2
@@ -38,11 +40,11 @@ data_match() {
         }
         NR==1 { key=toupper($0); next }
         /No [Cc]ryptographic [Uu]sers/ {empty=1}
-        /[Cc]ryptographic [Uu]sers.*\([0-9]+ found\)/ {
-            line=$0; sub(/^.*\(/,"",line); expected=line+0; header=1
+        /^[Cc]ryptographic [Uu]sers? for .*\([0-9]+ found\)/ {
+            line=$0; sub(/^.*\(/,"",line); expected=line+0; header++
         }
         /\+--/ {
-            if(!uuid($NF)) bad=1
+            if(!header || length(current) || !uuid($NF) || listed[toupper($NF)]++) bad=1
             current=toupper($NF); count++; next
         }
         /Type:/ {
@@ -51,14 +53,14 @@ data_match() {
             types++; current=""
         }
         END {
-            if(!uuid(key) || bad || count!=types || hit>1) print "unknown"
+            if(!uuid(key) || header>1 || (header && empty) || bad || count!=types || hit>1) print "unknown"
             else if((empty && !count && !expected) || (header && expected==0 && !count)) print "empty"
             else if(!header || count!=expected || empty) print "unknown"
             else if(hit==1) print "matched"
             else print "unmatched"
         }'
 }
-registration() {
+marker_state() {
     mark=未知
     if attr=$(dscl . -read "/Users/$me" AuthenticationAuthority 2>/dev/null); then
         case "$attr" in
@@ -67,6 +69,10 @@ registration() {
             *";ShadowHash;"*) mark=存在本地密码记录;;
         esac
     fi
+    printf '%s' "$mark"
+}
+registration() {
+    mark=$2
     relation=$1
     case "$relation" in
         matched) record=有当前账户的本地用户记录;;
@@ -78,9 +84,10 @@ registration() {
 }
 registered() {
     match=$(data_match)
-    details=$(registration "$match")
-    case "$match" in
-        matched) stop 0 "$1 $details 请另测系统设置授权。";;
+    marker=$(marker_state)
+    details=$(registration "$match" "$marker")
+    case "$match/$marker" in
+        matched/存在令牌属性) stop 0 "$1 $details 请另测系统设置授权。";;
         *) stop 8 "$1 $details 两处未能核对，请勿重复申请。";;
     esac
 }
@@ -123,7 +130,12 @@ USERS
 
 if [ -z "$candidate" ]; then
     [ "$uncertain" = 0 ] || stop 3 '有管理员状态无法核实，没有修改。'
-    details=$(registration "$(data_match)")
+    match=$(data_match)
+    marker=$(marker_state)
+    details=$(registration "$match" "$marker")
+    if [ "$match/$marker" = "empty/存在本地密码记录" ]; then
+        stop 9 "首位管理员还没有登记。$details 当前没有其他管理员可转交。请在系统设置的用户与群组中通过系统界面建立本机账户，再登录该账户核对登记结果。"
+    fi
     stop 4 "没有已持令牌的其他本地管理员。$details 未修改账户。"
 fi
 [ "$mode" = grant ] || stop 0 '存在已持令牌的其他管理员。只读检查完成。使用 --grant-current 才会向系统申请授权。'
