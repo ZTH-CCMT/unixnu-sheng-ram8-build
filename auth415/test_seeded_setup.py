@@ -39,7 +39,7 @@ class Tests(unittest.TestCase):
         self.db = self.mnt/'private/var/db/dslocal/nodes/Default'
         (self.db/'groups').mkdir(parents=True)
         for g in ('admin', 'staff'):
-            (self.db/'groups'/f'{g}.plist').write_bytes(plistlib.dumps(dict(users=['root'], groupmembers=[])))
+            (self.db/'groups'/f'{g}.plist').write_bytes(plistlib.dumps(dict(name=[g],gid=['80' if g=='admin' else '20'],users=['root'], groupmembers=[])))
 
     def prepare(self):
         plan.prepare(self.board, self.root, self.work)
@@ -72,6 +72,31 @@ class Tests(unittest.TestCase):
         maker.verify_seed_account(self.mnt,'macadmin')
         user = plistlib.loads((self.db/'users/macadmin.plist').read_bytes())
         self.assertFalse(any('SecureToken' in v for v in user['authentication_authority']))
+
+    def test_reject_wrong_or_conflicting_identities(self):
+        self.prepare()
+        maker = self.account()
+        maker.verify_seed_account(self.mnt, 'macadmin')
+        user = self.db/'users/macadmin.plist'
+        admin = self.db/'groups/admin.plist'
+        other = self.db/'users/other.plist'
+        guid = plistlib.loads(user.read_bytes())['generateduid'][0]
+        for path, key, value in [(user, 'gid', '80'), (user, 'generateduid', 'invalid'),
+                                 (admin, 'name', 'staff'), (admin, 'gid', '20'),
+                                 (other, 'uid', '501'), (other, 'generateduid', guid.lower()),
+                                 (other, 'name', 'MacAdmin')]:
+            with self.subTest(key=key, path=path.name):
+                saved = path.read_bytes() if path.exists() else None
+                record = plistlib.loads(saved) if saved else {}
+                record[key] = [value]
+                path.write_bytes(plistlib.dumps(record))
+                with self.assertRaises(ValueError):
+                    maker.verify_seed_account(self.mnt, 'macadmin')
+                if saved:
+                    path.write_bytes(saved)
+                else:
+                    path.unlink()
+        maker.verify_seed_account(self.mnt, 'macadmin')
 
     def test_detect_regressions(self):
         self.prepare()

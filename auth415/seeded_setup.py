@@ -40,9 +40,25 @@ def verify_seed_account(mount, name):
             or info.get('authentication_authority') != [';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>']
             or not info.get('ShadowHashData') or len(info.get('generateduid', [])) != 1):
         raise ValueError('incorrect administrator template')
-    for group in ('staff', 'admin'):
+    import uuid
+    guid = uuid.UUID(info['generateduid'][0])
+    if not guid.int or info.get('gid') != ['20']:
+        raise ValueError('wrong administrator identity')
+    for other in (db / 'users').glob('*.plist'):
+        if other == account:
+            continue
+        if other.is_symlink():
+            raise ValueError('unexpected account alias')
+        u = plistlib.loads(other.read_bytes())
+        if (any(str(v) == '501' for v in u.get('uid', []))
+                or any(v.casefold() == name.casefold() for v in u.get('name', []))
+                or any(str(v).casefold() == str(guid) for v in u.get('generateduid', []))):
+            raise ValueError('conflicting local identity')
+    for group, gid in (('staff', '20'), ('admin', '80')):
         g = plistlib.loads((db / 'groups' / (group + '.plist')).read_bytes())
-        if g['users'].count(name) != 1 or g['groupmembers'].count(info['generateduid'][0]) != 1:
+        if (not g.get('name') or g['name'][0] != group or g.get('gid') != [gid]
+                or g.get('users', []).count(name) != 1
+                or g.get('groupmembers', []).count(info['generateduid'][0]) != 1):
             raise ValueError('incorrect membership: ' + group)
     for marker in ('private/var/db/.AppleSetupDone', SETUP_SKIP, 'Users/' + name + '/.skipbuddy'):
         if not (mount / marker).is_file():

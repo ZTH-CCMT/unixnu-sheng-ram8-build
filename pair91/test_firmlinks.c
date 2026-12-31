@@ -38,7 +38,7 @@ static vnode_t foreign = files+4, os_file = files+5, data_file = files+6;
 volatile int native_owner_root_accepted = 1;
 volatile dev_t native_owner_root_mount_device = SYSTEM;
 static int readonly_os = 1;
-static const char *paths;
+static const char *paths, *reject;
 enum scenario {
     LEGACY, EXISTING, MIXED, MISSING, SRC_ERR, DST_ERR, SRC_TYPE, DST_TYPE, WRONG_SRC,
     WRONG_DST, FOREIGN_ALIAS, WRONG_DIR, SET_ERR, RECHECK_ERR, UNCHANGED, WRITABLE_OS,
@@ -81,6 +81,7 @@ static int vnode_lookup(const char *path, int flags, vnode_t *out, int ctx) {
         *out = hold(target);
         return 0;
     }
+    if (reject && !strcmp(path, reject)) return EIO;
     if (installed) {
         installed = 0;
         if (scenario == RECHECK_ERR) return EIO;
@@ -107,7 +108,7 @@ static void run(int id, const char *name, int status, int links, int skipped, in
     readonly_os = id != WRITABLE_OS;
     paths = "/private\tprivate\n";
     if (id == LEGACY || id == EXISTING || id == MIXED)
-        paths = "/AppleInternal\tAppleInternal\n/Users\tUsers\n/private\tprivate\n";
+        paths = "/AppleInternal\tAppleInternal\n/Applications\tApplications\n/Library\tLibrary\n/Users\tUsers\n/private\tprivate\n";
     if (id == NO_PRIVATE) paths = "/Users\tUsers\n";
     printf("CASE %s\n", name);
     int rc = native_owner_data_firmlinks(1, DATA);
@@ -122,9 +123,24 @@ static void run(int id, const char *name, int status, int links, int skipped, in
         if (files[j].refs) abort();
 }
 int main(void) {
-    run(LEGACY, "created", 0, 2, 1, 2);
-    run(EXISTING, "existing", 0, 2, 1, 0);
-    run(MIXED, "mixed", 0, 2, 1, 1);
+    const char *must[] = {"/private", "/Library", "/Users", "/Applications"};
+    const char *ok = "/private\tprivate\n/Applications\tApplications\n/Library\tLibrary\n/Users\tUsers\n";
+    for (unsigned i = 0; i < 4; ++i) {
+        reject = must[i];
+        paths = ok;
+        if (native_owner_data_firmlinks(1, DATA) != EIO || native_owner_firmlink_count != 3) return 2;
+    }
+    reject = NULL;
+    paths = "/private\tprivate\n/Applications\tApplications\n/Library\tLibrary\n/Users\tLibrary\n";
+    if (native_owner_data_firmlinks(1, DATA) != EINVAL) return 3;
+    paths = "/private\tprivate\n/Applications\tApplications\n/Library\tLibrary\n";
+    if (native_owner_data_firmlinks(1, DATA) != ENOENT) return 4;
+    paths = "/private\tprivate\n/Applications\tApplications\n/Library\tLibrary\n/Users\tUsers\n/Users\tUsers\n";
+    if (native_owner_data_firmlinks(1, DATA) != EINVAL) return 5;
+    puts("PASS all required links: injected errors, redirected, absent and duplicate");
+    run(LEGACY, "created", 0, 4, 1, 4);
+    run(EXISTING, "existing", 0, 4, 1, 0);
+    run(MIXED, "mixed", 0, 4, 1, 3);
     run(MISSING, "missing", ENOENT, 0, 1, 0);
     run(SRC_ERR, "lookup-source", ENOTDIR, 0, 1, 0);
     run(DST_ERR, "lookup-target", ENOTDIR, 0, 1, 0);
