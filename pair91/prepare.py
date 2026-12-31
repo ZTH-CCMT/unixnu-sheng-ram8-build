@@ -1,6 +1,7 @@
 """Build-only sheng boot trial. All APFS edits are to a fresh isolated clone."""
 from pathlib import Path
 import hashlib, importlib.util, json, os, runpy, sys, tempfile, uuid, struct
+from main_free_queue import include_deferred
 from system_data_lab import (require, clone, read_nx, attached, mounted, query,
                              verify_system, SOURCE_BYTES, TEMPLATE_BYTES, TARGET, ROLES)
 
@@ -93,7 +94,9 @@ def writable(t, original, final):
     for start,end in output:
         for page in range(start,end):
             bits[page//8]|=1<<(page%8)
-    reconcile(t,tx,t.Transaction(final),bits,pages)
+    replay = t.Transaction(final)
+    reconcile(t, tx, replay, bits, pages)
+    include_deferred(t, tx, replay, bits, pages)
     return system,bits
 
 def make_header(path,packet,source,community,identity,expected_system,recovered):

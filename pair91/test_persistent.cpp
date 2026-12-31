@@ -100,6 +100,21 @@ int main(int argc,char **) {
     CHECK(!pair102::window(first,last,root,G,win+1,pos));
     CHECK(!pair102::window(first,~U(0),root,G,win,pos));
     puts("PASS dedicated window, root, legacy and log exclusion, bad geometry");
+    // Synthetic policy with a deferred run ending at page 2, followed by
+    // live System page 3. A reused page must stay readable after restart.
+    {
+        Test reclaimed;
+        CHECK(reclaimed.boot(true));
+        Buffer input{Bytes(2*P,0xa5)},output{Bytes(2*P)};
+        CHECK(reclaimed.io(true,P,input) && reclaimed.done==2*P);
+        CHECK(reclaimed.disk.sync(reclaimed.store) && reclaimed.boot());
+        CHECK(reclaimed.io(false,P,output) && output.b==input.b);
+        U writes=reclaimed.store.writes;
+        CHECK(!reclaimed.io(true,2*P,input) && !reclaimed.done &&
+              !strcmp(reclaimed.disk.reason,"protected") && reclaimed.store.writes==writes);
+        CHECK(reclaimed.boot() && reclaimed.io(false,P,output) && output.b==input.b);
+        puts("PASS reused pages 1-2 and protected neighbor across restart");
+    }
     Test t;
     CHECK(!t.boot() && !t.store.writes);
     CHECK(t.boot(true) && t.disk.fresh && !t.disk.ov.present);

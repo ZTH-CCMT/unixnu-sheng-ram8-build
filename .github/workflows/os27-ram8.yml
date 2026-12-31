@@ -4,7 +4,7 @@ run-name: "UniXNU sheng macOS 27.3 26C5035r | ${{ github.ref_name }} | 80 GiB pa
 on:
   workflow_dispatch:
   push:
-    branches: [sheng-26c5035r-c1-disk, sheng-26c5035r-c2-first, sheng-26c5035r-c3-approval, sheng-26c5035r-full]
+    branches: [sheng-26c5035r-c1-disk, sheng-26c5035r-c2-first, sheng-26c5035r-c3-approval, sheng-26c5035r-full, sheng-26c5035r-main-free-queue]
 
 permissions:
   contents: read
@@ -175,6 +175,7 @@ jobs:
         run: |
           set -euo pipefail
           p=auth-workflow/pair91
+          python3 -B "$p/test_main_free_queue.py"
           python3 -B "$p/test_paired_delta.py" UniXNU
           xcrun clang++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -O2 -IUniXNU/drivers/RamBlock "$p/test.cpp" -o "$RUNNER_TEMP/test-pair"
           "$RUNNER_TEMP/test-pair"
