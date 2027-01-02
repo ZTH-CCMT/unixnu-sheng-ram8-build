@@ -1,5 +1,5 @@
-name: sheng macOS 27.3 V89 seeded administrator
-run-name: "UniXNU sheng macOS 27.3 26C5035r | V89 manual login | fresh administrator | unixnu partition"
+name: sheng macOS 27.3 90 cursor 406
+run-name: "UniXNU sheng macOS 27.3 26C5035r | build 90 + sheng PR 406 | A/B kernel | unixnu partition"
 
 on:
   workflow_dispatch:
@@ -66,6 +66,30 @@ jobs:
           test "$(git -C device diff --ignore-submodules=all --name-only)" = package/ButtonProbe.cpp
           git -C device diff --exit-code "$wake" -- package/ButtonProbe.cpp
           git -C device diff --stat -- package/ButtonProbe.cpp
+      - name: Apply only sheng display PR 406 on the build 90 device tree
+        working-directory: device
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "989cd27e39b52b74dad43d1f2b20541111d936ca"
+          base=d08f67e108e3a123ad42b42c308fbc417da20951
+          head=560727df128e62689394291aec23551df0a2065d
+          # Take the PR delta only. Its base moved the codec and two companion pins.
+          git fetch -q --no-tags --depth=1 https://github.com/UniXNU/UniXNU-sheng.git "$base" "$head"
+          git diff --no-ext-diff --no-renames --full-index --binary "$base" "$head" -- | git apply --whitespace=error -
+          python3 - "$base" "$head" <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import subprocess, sys
+          paths = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', *sys.argv[1:]]).decode().splitlines()
+          if len(paths) != 24 or not all(p.startswith(('package/', 'scripts/')) or p == 'porting.toml' for p in paths):
+              raise SystemExit('Unexpected PR 406 paths')
+          records = ''.join(sha256(Path(p).read_bytes()).hexdigest() + '  ' + p + '\n' for p in paths)
+          if sha256(records.encode()).hexdigest() != '700c3bd56eb8c7fb402b418246f3f357f4609d2594a21ad10852ebaafe9ac6f0':
+              raise SystemExit('PR 406 contents differ from local tests on build 90')
+          print('Verified all 24 upstream display PR 406 files against local regression inputs')
+          PY
+          git diff --exit-code HEAD -- configs/companion-pins.toml drivers/QcomIris
       - name: Select the dedicated unixnu partition
         run: |
           set -eu
@@ -277,13 +301,14 @@ jobs:
                       enrollment='seeded-admin-manual-login', auto_login=False, isolated_fresh_data_only=True, generic=False,
                       existing_data_boot='only-matching-v89', late_store_read=True,
                       native_account_storage_view=True, fresh_data_role=64, grouped_install=False)
+          info['display_pr406'] = dict(base='d08f67e108e3a123ad42b42c308fbc417da20951', head='560727df128e62689394291aec23551df0a2065d', files_sha256='700c3bd56eb8c7fb402b418246f3f357f4609d2594a21ad10852ebaafe9ac6f0')
           (target/'handoff.json').write_text(json.dumps(info, indent=2)+'\n')
           PY
           set -euo pipefail
           tar -C generic -cf - . | zstd -q -T0 -1 | ./age/age -R recipient.txt -o macos-sheng.tar.zst.age
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos27-v89-setup-account-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-macos27-90-cursor406-${{ github.run_id }}-${{ github.run_attempt }}
           path: macos-sheng.tar.zst.age
           retention-days: 1
           if-no-files-found: error
